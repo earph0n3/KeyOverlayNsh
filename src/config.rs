@@ -1202,10 +1202,9 @@ mod tests {
         let dir = scratch("labels");
         let file = "labels.toml";
         ensure_presets(&dir).unwrap();
-        let text = TEMPLATE.replace(
-            "keys = [\"Z\", \"X\"]\ndisplay_keys = [\"\", \"\"]",
-            &format!("keys = [\"Z,{CJK_LABEL}\", \"MouseLeft\"]\ndisplay_keys = [\"\", \"click\"]"),
-        );
+        let text = TEMPLATE
+            .replace("keys = [\"Z\", \"X\"]", &format!("keys = [\"Z,{CJK_LABEL}\", \"MouseLeft\"]"))
+            .replace("display_keys = [\"\", \"\"]", "display_keys = [\"\", \"click\"]");
         std::fs::write(dir.join("presets").join(file), text).unwrap();
 
         let config = load(&dir, file).unwrap();
