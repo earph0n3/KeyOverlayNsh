@@ -1,0 +1,19 @@
+{
+  "name": "KeyOverlay",
+  "id": "com.example.keyoverlay",
+  "version": "1.0.0",
+  "build": 1,
+  "singleInstance": true,
+  "icon": "assets/icon.png",
+  "rust": ".",
+  "root": "App",
+  "capabilities": {
+    "application": true,
+    "windows": {
+      "kinds": ["normal", "overlay"],
+      "levels": ["normal", "floating", "aboveDock"],
+      "max": 4,
+      "overlay": true
+    }
+  }
+}

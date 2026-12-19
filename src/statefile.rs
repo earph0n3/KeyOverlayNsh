@@ -1,0 +1,129 @@
+//! Small persistent state that is not part of a preset: where the overlay was
+//! last positioned and which preset was selected.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use toml_edit::{Array, DocumentMut, Item, Table, value};
+
+const STATE_FILE: &str = "state.toml";
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AppState {
+    pub overlay_position: Option<(f32, f32)>,
+    pub last_preset: Option<String>,
+    /// Persistent per-key counters, keyed by preset file name.
+    pub counters: BTreeMap<String, Vec<u32>>,
+    /// Persistent total presses, keyed by preset file name.
+    pub totals: BTreeMap<String, u64>,
+}
+
+pub fn load(dir: &Path) -> AppState {
+    let Ok(text) = std::fs::read_to_string(dir.join(STATE_FILE)) else {
+        return AppState::default();
+    };
+    let Ok(document) = text.parse::<DocumentMut>() else {
+        log::warn!("ignoring unreadable state file {}", STATE_FILE);
+        return AppState::default();
+    };
+    let overlay_position = match (
+        document.get("overlay_x").and_then(Item::as_float),
+        document.get("overlay_y").and_then(Item::as_float),
+    ) {
+        (Some(x), Some(y)) if x.is_finite() && y.is_finite() => Some((x as f32, y as f32)),
+        _ => None,
+    };
+    let last_preset = document
+        .get("last_preset")
+        .and_then(Item::as_str)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    let mut counters = BTreeMap::new();
+    if let Some(table) = document.get("counters").and_then(Item::as_table) {
+        for (name, item) in table.iter() {
+            let Some(array) = item.as_array() else {
+                continue;
+            };
+            let values: Vec<u32> = array
+                .iter()
+                .filter_map(|value| value.as_integer())
+                .map(|value| value.max(0) as u32)
+                .collect();
+            counters.insert(name.to_string(), values);
+        }
+    }
+    let mut totals = BTreeMap::new();
+    if let Some(table) = document.get("totals").and_then(Item::as_table) {
+        for (name, item) in table.iter() {
+            if let Some(value) = item.as_integer() {
+                totals.insert(name.to_string(), value.max(0) as u64);
+            }
+        }
+    }
+    AppState {
+        overlay_position,
+        last_preset,
+        counters,
+        totals,
+    }
+}
+
+pub fn save(dir: &Path, state: &AppState) -> Result<(), String> {
+    let mut document = DocumentMut::new();
+    if let Some((x, y)) = state.overlay_position {
+        document["overlay_x"] = value(x as f64);
+        document["overlay_y"] = value(y as f64);
+    }
+    if let Some(name) = &state.last_preset {
+        document["last_preset"] = value(name.as_str());
+    }
+    if !state.counters.is_empty() {
+        let mut table = Table::new();
+        for (name, counts) in &state.counters {
+            let mut array = Array::new();
+            for count in counts {
+                array.push(*count as i64);
+            }
+            table.insert(name, value(array));
+        }
+        document["counters"] = Item::Table(table);
+    }
+    if !state.totals.is_empty() {
+        let mut table = Table::new();
+        for (name, total) in &state.totals {
+            table.insert(name, value(*total as i64));
+        }
+        document["totals"] = Item::Table(table);
+    }
+    std::fs::create_dir_all(dir)
+        .map_err(|error| format!("Could not create {}: {error}", dir.display()))?;
+    std::fs::write(dir.join(STATE_FILE), document.to_string())
+        .map_err(|error| format!("Could not write {STATE_FILE}: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_round_trips() {
+        let dir = std::env::temp_dir().join(format!(
+            "keyoverlay-state-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut state = AppState {
+            overlay_position: Some((12.5, -3.0)),
+            last_preset: Some("osu.toml".to_string()),
+            ..Default::default()
+        };
+        state.counters.insert("osu.toml".to_string(), vec![3, 7]);
+        state.totals.insert("osu.toml".to_string(), 10);
+        save(&dir, &state).unwrap();
+        assert_eq!(load(&dir), state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
