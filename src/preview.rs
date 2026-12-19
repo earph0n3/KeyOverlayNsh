@@ -236,6 +236,8 @@ mod tests {
             always_on_top: false,
             auto_show_process: false,
             target_process: String::new(),
+            control_enabled: false,
+            control_port: 17890,
         }
     }
 

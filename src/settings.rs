@@ -500,6 +500,14 @@ fn set_bool_auto_show_process(c: &mut Config) {
     c.auto_show_process = !c.auto_show_process;
 }
 
+fn set_bool_control_enabled(c: &mut Config) {
+    c.control_enabled = !c.control_enabled;
+}
+
+fn set_control_port(c: &mut Config, value: f32) {
+    c.control_port = value.round().clamp(1024.0, 65535.0) as u16;
+}
+
 // --- Actions ----------------------------------------------------------------
 
 fn save_current_preset(ctx: Ctx) -> Result<(), String> {
@@ -2359,6 +2367,31 @@ fn process_section(ctx: Ctx) -> AnyElement {
     section(ctx, t_str(ctx, |t| t.section_process), body)
 }
 
+fn control_section(ctx: Ctx) -> AnyElement {
+    let body = view()
+        .flex_col()
+        .w_full()
+        .gap_y(move || px(4.0 * scale_of(ctx)))
+        .child(toggle_row(
+            ctx,
+            t_str(ctx, |t| t.control_enabled),
+            |c| c.control_enabled,
+            set_bool_control_enabled,
+        ))
+        .child(slider_row(
+            ctx,
+            t_str(ctx, |t| t.control_port),
+            |c| c.control_port as f32,
+            set_control_port,
+            |v| format!("{}", v.round() as i32),
+            1024.0,
+            65535.0,
+            1.0,
+        ))
+        .child(t_lang(ctx, |t| t.control_hint, TEXT_DIM, 12.0));
+    section(ctx, t_str(ctx, |t| t.section_control), body)
+}
+
 fn presets_section(ctx: Ctx) -> AnyElement {
     let body = view()
         .flex_col()
@@ -2921,7 +2954,8 @@ fn page_content(ctx: Ctx) -> AnyElement {
                 .child(stats_section(ctx)),
             SettingsPage::Window => column
                 .child(window_section(ctx))
-                .child(process_section(ctx)),
+                .child(process_section(ctx))
+                .child(control_section(ctx)),
             SettingsPage::Hotkeys => column.child(hotkeys_section(ctx)),
             SettingsPage::Presets => column.child(presets_section(ctx)),
             SettingsPage::Interface => column

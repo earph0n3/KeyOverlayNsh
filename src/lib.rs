@@ -6,6 +6,7 @@
 
 mod appdir;
 mod config;
+mod control;
 mod filedialog;
 mod hotkeys;
 mod input;
@@ -152,6 +153,7 @@ pub struct Model {
     pub overlay_visible: bool,
     pub overlay_shown: bool,
     pub process_matched: bool,
+    pub control: control::Controller,
 
     // Settings UI transient state.
     pub color_tab: usize,
@@ -211,6 +213,7 @@ impl Model {
             overlay_visible: true,
             overlay_shown: true,
             process_matched: true,
+            control: control::Controller::new(),
             color_tab: 0,
             capture: None,
             capture_armed: true,
@@ -515,6 +518,15 @@ impl Ctx {
         self.store.with(|model| f(model))
     }
 
+    /// Applies the configured local HTTP control server state.
+    pub fn sync_control_server(&self) -> Result<(), String> {
+        self.edit(|model| {
+            model
+                .control
+                .sync(model.config.control_enabled, model.config.control_port)
+        })
+    }
+
     /// Mutates the model without notifying yet.
     pub fn edit<R>(&self, f: impl FnOnce(&mut Model) -> R) -> R {
         self.store.with(f)
@@ -545,6 +557,10 @@ impl Ctx {
         if result.is_ok() {
             self.resize_overlay();
             self.apply_overlay_visibility();
+            if let Err(error) = self.sync_control_server() {
+                self.set_status(error);
+                return;
+            }
         }
         let message = match result {
             Ok(()) => self.text().status_applied.to_string(),
@@ -590,6 +606,10 @@ impl Ctx {
         } else {
             self.resize_overlay();
             self.apply_overlay_visibility();
+            if let Err(error) = self.sync_control_server() {
+                self.set_status(error);
+                return;
+            }
             self.bump();
         }
     }
@@ -626,13 +646,18 @@ impl Ctx {
         }
     }
 
-    pub fn toggle_overlay_visible(&self) {
+    pub fn set_overlay_visible(&self, visible: bool) {
         self.edit(|model| {
-            model.overlay_visible = !model.overlay_visible;
+            model.overlay_visible = visible;
             model.refresh_process_match();
         });
         self.apply_overlay_visibility();
         self.bump();
+    }
+
+    pub fn toggle_overlay_visible(&self) {
+        let visible = !self.model_now(|model| model.overlay_visible);
+        self.set_overlay_visible(visible);
     }
 
     pub fn toggle_click_through(&self) {
@@ -721,20 +746,27 @@ impl Ctx {
         Ok(())
     }
 
+    /// Switches presets, saving pending edits first. Returns the error for
+    /// callers that need it (the external control API).
+    pub fn switch_preset_checked(&self, name: &str) -> Result<(), String> {
+        let current = self.model_now(|model| model.preset_name.clone());
+        if name == current {
+            return Ok(());
+        }
+        let dirty = self.model_now(|model| model.preset_dirty);
+        if dirty {
+            self.save_current_preset()?;
+        }
+        self.load_preset_action(name)
+    }
+
     /// Switches presets from the tray/hotkey path, saving pending edits first.
     pub fn switch_preset_saving(&self, name: &str) {
         let current = self.model_now(|model| model.preset_name.clone());
         if name == current {
             return;
         }
-        let dirty = self.model_now(|model| model.preset_dirty);
-        if dirty
-            && let Err(error) = self.save_current_preset()
-        {
-            self.set_status(error);
-            return;
-        }
-        match self.load_preset_action(name) {
+        match self.switch_preset_checked(name) {
             Ok(()) => {
                 self.set_status(format!("{}: {}", self.text().status_loaded, name));
             }
@@ -1244,6 +1276,65 @@ fn start_process_watch(ctx: Ctx) {
     });
 }
 
+fn control_state_json(ctx: Ctx) -> String {
+    ctx.model_now(|model| {
+        control::StateSnapshot {
+            overlay_visible: model.overlay_visible,
+            overlay_shown: model.overlay_shown,
+            preset: &model.preset_name,
+            preset_dirty: model.preset_dirty,
+            click_through: model.config.click_through,
+            always_on_top: model.config.always_on_top,
+            auto_show_process: model.config.auto_show_process,
+            target_process: &model.config.target_process,
+            process_matched: model.process_matched,
+            total_presses: model.total_presses,
+            kps: model.kps,
+        }
+        .to_json()
+    })
+}
+
+fn handle_control(ctx: Ctx, command: control::Command) -> Result<String, String> {
+    match command {
+        control::Command::State => {}
+        control::Command::Show => ctx.set_overlay_visible(true),
+        control::Command::Hide => ctx.set_overlay_visible(false),
+        control::Command::Toggle => {
+            let visible = !ctx.model_now(|model| model.overlay_visible);
+            ctx.set_overlay_visible(visible);
+        }
+        control::Command::ToggleClickThrough => ctx.toggle_click_through(),
+        control::Command::ToggleAlwaysOnTop => ctx.toggle_always_on_top(),
+        control::Command::ResetCounters => ctx.reset_counters(),
+        control::Command::NextPreset => ctx.next_preset(),
+        control::Command::SwitchPreset(name) => {
+            let exists = ctx.model_now(|model| model.presets.iter().any(|preset| preset == &name));
+            if !exists {
+                return Err(format!("preset not found: {name}"));
+            }
+            ctx.switch_preset_checked(&name)?;
+            ctx.set_status(format!("{}: {}", ctx.text().status_loaded, name));
+        }
+    }
+    Ok(control_state_json(ctx))
+}
+
+fn start_control_loop(ctx: Ctx) {
+    set_interval(Duration::from_millis(50), move || {
+        let mut requests = Vec::new();
+        ctx.model_now(|model| {
+            while let Some(request) = model.control.try_recv() {
+                requests.push(request);
+            }
+        });
+        for request in requests {
+            let result = handle_control(ctx, request.command);
+            let _ = request.reply.send(result);
+        }
+    });
+}
+
 fn setup_tray(ctx: Ctx) {
     let cache = stored(String::new());
     effect(move || {
@@ -1425,6 +1516,10 @@ pub fn App() -> impl IntoElement {
 
     start_tick_loop(ctx);
     start_process_watch(ctx);
+    start_control_loop(ctx);
+    if let Err(error) = ctx.sync_control_server() {
+        ctx.set_status(error);
+    }
     ctx.apply_hotkeys();
     setup_tray(ctx);
     spawn(async move {

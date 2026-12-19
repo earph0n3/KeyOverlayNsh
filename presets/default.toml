@@ -48,3 +48,5 @@ click_through = false
 always_on_top = false
 auto_show_process = false  # show only while target_process is foreground
 target_process = ""        # executable name, e.g. "osu!.exe" (extension optional)
+control_enabled = false    # local HTTP control API on 127.0.0.1
+control_port = 17890       # port for the local HTTP control API

@@ -137,6 +137,13 @@ in `src/main.rs` so `cargo run` enforces it too.
   display frames, so it still reacts when the overlay and settings windows
   are hidden. The manual show/hide master switch and hotkey remain in control:
   auto-show never overrides a disabled overlay.
+- External control API: when `control_enabled = true` (default port
+  `17890`, `control_port`), a local HTTP server listens on `127.0.0.1` only.
+  It exposes `GET /state`, `GET /`, and `POST /show`, `/hide`, `/toggle`,
+  `/next-preset`, `/preset?name=<preset.toml>`, `/reset-counters`,
+  `/click-through/toggle`, `/always-on-top/toggle`; mutations require POST
+  and answers are JSON. This is intended for Stream Deck, OBS scripts or
+  `curl`; enable it from the Window page.
 - Background images in `Resources/` are read by Rust and passed to the canvas
   as `data:` URIs, so no filesystem capability is needed for them. The
   Background section lists every image with a thumbnail, file name and pixel
@@ -172,6 +179,7 @@ in `src/main.rs` so `cargo run` enforces it too.
 | `src/statefile.rs` | Saved overlay position and last preset |
 | `src/preview.rs` | Scripted preview-test animation (isolated from real input/counters) |
 | `src/process.rs` | Foreground process lookup and target-name matching for auto-show |
+| `src/control.rs` | Localhost HTTP control API (state, visibility, presets, counters) |
 | `src/themes.rs` | Built-in color themes and custom themes (`themes.toml`) |
 | `src/appdir.rs` | Writable data directory and first-run migration |
 | `src/filedialog.rs` | Native open/save file dialogs |

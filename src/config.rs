@@ -206,6 +206,9 @@ pub struct Config {
     /// Show the overlay only while the configured process is foreground.
     pub auto_show_process: bool,
     pub target_process: String,
+    /// Local HTTP control API bound to 127.0.0.1.
+    pub control_enabled: bool,
+    pub control_port: u16,
 }
 
 impl Config {
@@ -450,6 +453,12 @@ pub fn load(dir: &Path, file_name: &str) -> Result<Config, String> {
             .and_then(Item::as_str)
             .unwrap_or_default()
             .to_string(),
+        control_enabled: flag(&document, "control_enabled"),
+        control_port: document
+            .get("control_port")
+            .and_then(Item::as_integer)
+            .unwrap_or(17890)
+            .clamp(1024, 65535) as u16,
     };
 
     if config.keys.is_empty() {
@@ -555,6 +564,12 @@ pub fn save(dir: &Path, file_name: &str, config: &Config) -> Result<(), String> 
         &mut document,
         "target_process",
         value(config.target_process.as_str()),
+    );
+    set(&mut document, "control_enabled", value(config.control_enabled));
+    set(
+        &mut document,
+        "control_port",
+        value(config.control_port as i64),
     );
 
     std::fs::write(&path, document.to_string())
@@ -1019,6 +1034,8 @@ mod tests {
             always_on_top: false,
             auto_show_process: false,
             target_process: String::new(),
+            control_enabled: false,
+            control_port: 17890,
         }
     }
 
@@ -1337,6 +1354,22 @@ mod tests {
         let defaults = load(&dir, file).unwrap();
         assert!(!defaults.auto_show_process);
         assert!(defaults.target_process.is_empty());
+        assert!(!defaults.control_enabled);
+        assert_eq!(defaults.control_port, 17890);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn control_api_fields_round_trip() {
+        let dir = scratch("control-api");
+        let file = "control.toml";
+        let mut config = sample();
+        config.control_enabled = true;
+        config.control_port = 18890;
+        save(&dir, file, &config).unwrap();
+        let loaded = load(&dir, file).unwrap();
+        assert!(loaded.control_enabled);
+        assert_eq!(loaded.control_port, 18890);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
