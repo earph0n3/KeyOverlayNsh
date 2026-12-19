@@ -137,6 +137,13 @@ in `src/main.rs` so `cargo run` enforces it too.
   display frames, so it still reacts when the overlay and settings windows
   are hidden. The manual show/hide master switch and hotkey remain in control:
   auto-show never overrides a disabled overlay.
+- Preset management: the Presets page lists presets with the active marker and
+  relative modification time, supports renaming and copying presets (saving
+  unsaved edits first, preserving TOML comments), and keeps create/delete,
+  import/export and layout-template actions.
+- The Appearance page records the most recently used colors (up to 12, stored
+  in `state.toml`) and shows them as clickable swatches for the selected color
+  channel.
 - External control API: when `control_enabled = true` (default port
   `17890`, `control_port`), a local HTTP server listens on `127.0.0.1` only.
   It exposes `GET /state`, `GET /`, and `POST /show`, `/hide`, `/toggle`,
@@ -159,7 +166,9 @@ in `src/main.rs` so `cargo run` enforces it too.
   with one fix: `gfx::Latency::wait` no longer blocks in
   `UnregisterWaitEx(INVALID_HANDLE_VALUE)` while a deferred frame wait is
   armed during a resize. That blocking call deadlocked against user32 locks
-  and froze the settings window when dragging its border.
+  and froze the settings window when dragging its border. See
+  `vendor/nsh-platform-windows/PATCH.md` for the exact diff and the upgrade
+  regression checklist.
 - Presets remain TOML edited through `toml_edit`, so comments and unknown keys
   survive a save. Optional per-key overrides live under `[key_styles.N]` with
   `key_color`, `border_color`, `bar_color`, `font_color` and `counter`; empty
@@ -188,7 +197,7 @@ in `src/main.rs` so `cargo run` enforces it too.
 | `assets/consolab.ttf` | Embedded overlay/settings face |
 | `assets/icon.ico`, `assets/icon.png` | Original project icon (executable, windows, tray, packaging) |
 | `presets/default.toml` | First-run preset template |
-| `vendor/nsh-platform-windows/` | Patched NSH Windows backend (resize deadlock fix) |
+| `vendor/nsh-platform-windows/` | Patched NSH Windows backend (resize deadlock fix; see `PATCH.md`) |
 
 ## License
 

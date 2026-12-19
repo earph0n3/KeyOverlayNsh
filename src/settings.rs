@@ -16,7 +16,10 @@ use crate::keys;
 use crate::lang;
 use crate::overlay::{self, CONSOLAS, style_color};
 use crate::themes::{self, BuiltinTheme, ThemeColors};
-use crate::{Ctx, ImageEntry, Model, PendingAction, SettingsPage, UI_BASE_SCALE, hotkey_action_label};
+use crate::{
+    Ctx, ImageEntry, Model, PendingAction, PresetNameAction, SettingsPage, UI_BASE_SCALE,
+    hotkey_action_label,
+};
 
 const BG: u32 = 0x181a20ff;
 const PANEL: u32 = 0x22252dff;
@@ -426,6 +429,93 @@ fn set_color(config: &mut Config, tab: usize, color: ConfigColor) {
     }
 }
 
+fn remember_recent_color(ctx: Ctx, color: ConfigColor) {
+    let changed = ctx.edit(|model| {
+        if model.recent_colors.first() == Some(&color) {
+            return false;
+        }
+        model.recent_colors.retain(|existing| *existing != color);
+        model.recent_colors.insert(0, color);
+        model.recent_colors.truncate(12);
+        model.state.recent_colors = model.recent_colors.clone();
+        true
+    });
+    if changed {
+        ctx.save_state();
+        ctx.bump();
+    }
+}
+
+fn remember_current_color(ctx: Ctx) {
+    let color = ctx.model_now(|model| color_of(&model.config, model.color_tab));
+    remember_recent_color(ctx, color);
+}
+
+fn apply_recent_color(ctx: Ctx, color: ConfigColor) {
+    let changed = ctx.edit(|model| {
+        let tab = model.color_tab;
+        if color_of(&model.config, tab) != color {
+            set_color(&mut model.config, tab, color);
+            true
+        } else {
+            false
+        }
+    });
+    remember_recent_color(ctx, color);
+    if changed {
+        ctx.config_changed();
+    } else {
+        ctx.bump();
+    }
+}
+
+fn recent_colors_row(ctx: Ctx) -> AnyElement {
+    dynamic(move || {
+        ctx.touch();
+        let colors = ctx.model_now(|model| model.recent_colors.clone());
+        let mut row = view()
+            .flex_row()
+            .items_center()
+            .w_full()
+            .gap(move || px(6.0 * scale_of(ctx)))
+            .child(
+                t_lang(ctx, |t| t.recent_colors, TEXT_DIM, 12.0)
+                    .w(move || px(50.0 * scale_of(ctx)))
+                    .flex_shrink(0.0),
+            );
+        if colors.is_empty() {
+            row = row.child(t_lang(ctx, |t| t.recent_colors_empty, TEXT_DIM, 12.0));
+        } else {
+            row = row.children(colors.into_iter().map(move |color| {
+                let selected = move || {
+                    ctx.touch();
+                    ctx.model_now(|model| color_of(&model.config, model.color_tab) == color)
+                };
+                view()
+                    .w(move || px(22.0 * scale_of(ctx)))
+                    .h(move || px(18.0 * scale_of(ctx)))
+                    .rounded(move || px(2.0 * scale_of(ctx)))
+                    .border(px(1.0))
+                    .border_color(move || {
+                        if selected() {
+                            style_color(ACCENT)
+                        } else {
+                            style_color(CONTROL_HOT)
+                        }
+                    })
+                    .bg(AdaptiveColor::from(overlay::rgba_of(ConfigColor {
+                        a: 255,
+                        ..color
+                    })))
+                    .hover(|s| s.border_color(style_color(TEXT)))
+                    .on_press(move || apply_recent_color(ctx, color))
+                    .into_element()
+            }));
+        }
+        row.into_element()
+    })
+}
+
 // --- Configuration field accessors -----------------------------------------
 
 fn set_key_size(c: &mut Config, value: f32) {
@@ -684,6 +774,53 @@ fn create_preset(ctx: Ctx, name: &str) {
     }
 }
 
+fn confirm_preset_name_action(ctx: Ctx, action: PresetNameAction, raw: &str) {
+    let new_name = match config::normalize_preset_name(raw) {
+        Ok(name) => name,
+        Err(error) => {
+            ctx.set_status(error);
+            return;
+        }
+    };
+    let (dir, current, language) = ctx.model_now(|model| {
+        (
+            model.dir.clone(),
+            model.preset_name.clone(),
+            model.config.language,
+        )
+    });
+    if ctx.model_now(|model| model.preset_dirty)
+        && let Err(error) = save_current_preset(ctx)
+    {
+        ctx.set_status(error);
+        return;
+    }
+    let result = match action {
+        PresetNameAction::Rename => config::rename_preset(&dir, &current, &new_name),
+        PresetNameAction::Copy => config::duplicate_preset(&dir, &current, &new_name),
+    };
+    match result {
+        Ok(new_name) => {
+            ctx.edit(|model| {
+                model.preset_name_action = None;
+                model.refresh_presets();
+            });
+            match load_preset_action(ctx, &new_name) {
+                Ok(()) => {
+                    let text = lang::text(language);
+                    let template = match action {
+                        PresetNameAction::Rename => text.status_renamed,
+                        PresetNameAction::Copy => text.status_copied,
+                    };
+                    ctx.set_status(template.replacen("{}", &new_name, 1));
+                }
+                Err(error) => ctx.set_status(error),
+            }
+        }
+        Err(error) => ctx.set_status(error),
+    }
+}
+
 fn delete_current(ctx: Ctx) {
     if ctx.model_now(|model| model.preset_dirty) {
         let message = ctx.text().status_unsaved_delete.to_string();
@@ -745,10 +882,44 @@ fn status_text(ctx: Ctx) -> String {
 
 // --- Dynamic pieces ---------------------------------------------------------
 
+fn preset_modified_label(
+    text: &'static lang::Text,
+    modified: Option<std::time::SystemTime>,
+) -> String {
+    let Some(modified) = modified else {
+        return String::new();
+    };
+    let seconds = std::time::SystemTime::now()
+        .duration_since(modified)
+        .unwrap_or_default()
+        .as_secs();
+    if seconds < 10 {
+        return text.preset_just_now.to_string();
+    }
+    let age = if seconds < 60 {
+        format!("{seconds}s")
+    } else if seconds < 3600 {
+        format!("{}m", seconds / 60)
+    } else if seconds < 86400 {
+        format!("{}h", seconds / 3600)
+    } else {
+        format!("{}d", seconds / 86400)
+    };
+    text.preset_modified.replacen("{}", &age, 1)
+}
+
 fn preset_menu(ctx: Ctx) -> AnyElement {
     dynamic(move || {
         ctx.touch();
-        let presets = ctx.model_now(|model| model.presets.clone());
+        let (presets, current, dir, language) = ctx.model_now(|model| {
+            (
+                model.presets.clone(),
+                model.preset_name.clone(),
+                model.dir.clone(),
+                model.config.language,
+            )
+        });
+        let text = lang::text(language);
         view()
             .flex_col()
             .w_full()
@@ -760,12 +931,38 @@ fn preset_menu(ctx: Ctx) -> AnyElement {
                     ctx.model_now(|model| model.preset_name == selected_name)
                 };
                 let action_name = name.clone();
-                list_button_el(
-                    ctx,
-                    name,
-                    selected,
-                    move || switch_to_preset(ctx, &action_name),
-                )
+                let active = name == current;
+                let modified = preset_modified_label(text, config::preset_modified(&dir, &name));
+                let mut row = view()
+                    .flex_row()
+                    .items_center()
+                    .w_full()
+                    .h(move || px(26.0 * scale_of(ctx)))
+                    .px(move || px(8.0 * scale_of(ctx)))
+                    .gap(move || px(6.0 * scale_of(ctx)))
+                    .rounded(move || px(2.0 * scale_of(ctx)))
+                    .bg(move || {
+                        if selected() {
+                            style_color(ACCENT)
+                        } else {
+                            style_color(ROW)
+                        }
+                    })
+                    .hover(|s| s.bg(style_color(CONTROL_HOT)))
+                    .on_press(move || switch_to_preset(ctx, &action_name))
+                    .child(txt(ctx, name, TEXT, 12.0).flex_1().truncate());
+                if active {
+                    row = row.child(txt(ctx, text.preset_active, TEXT, 11.0));
+                }
+                if !modified.is_empty() {
+                    row = row.child(txt(
+                        ctx,
+                        modified,
+                        if active { TEXT } else { TEXT_DIM },
+                        11.0,
+                    ));
+                }
+                row.into_element()
             }))
             .into_element()
     })
@@ -830,6 +1027,63 @@ fn save_as_modal(ctx: Ctx) -> AnyElement {
                     model.new_preset_open = false;
                     model.new_preset_template = None;
                 });
+                ctx.bump();
+            },
+        ));
+    modal_frame(
+        ctx,
+        title,
+        input_el(ctx, name, t_str(ctx, |t| t.preset_name_hint)).w_full(),
+        buttons,
+    )
+}
+
+fn preset_name_modal(ctx: Ctx) -> AnyElement {
+    let action = ctx
+        .model_now(|model| model.preset_name_action)
+        .unwrap_or(PresetNameAction::Copy);
+    let initial = if action == PresetNameAction::Rename {
+        ctx.model_now(|model| model.preset_name.clone())
+    } else {
+        String::new()
+    };
+    let name = signal(initial);
+    let text = ctx.text();
+    let title = match action {
+        PresetNameAction::Rename => text.rename_preset_title,
+        PresetNameAction::Copy => text.copy_preset_title,
+    };
+    let confirm = match action {
+        PresetNameAction::Rename => button_el(
+            ctx,
+            t_str(ctx, |t| t.rename_preset),
+            Some(120.0),
+            move || {
+                let value = name.get_untracked();
+                confirm_preset_name_action(ctx, action, &value);
+            },
+        ),
+        PresetNameAction::Copy => button_el(
+            ctx,
+            t_str(ctx, |t| t.copy_preset),
+            Some(120.0),
+            move || {
+                let value = name.get_untracked();
+                confirm_preset_name_action(ctx, action, &value);
+            },
+        ),
+    };
+    let buttons = view()
+        .flex_row()
+        .w_full()
+        .gap(move || px(8.0 * scale_of(ctx)))
+        .child(confirm)
+        .child(button_el(
+            ctx,
+            t_str(ctx, |t| t.cancel),
+            Some(120.0),
+            move || {
+                ctx.edit(|model| model.preset_name_action = None);
                 ctx.bump();
             },
         ));
@@ -2002,7 +2256,8 @@ fn appearance_section(ctx: Ctx) -> AnyElement {
         .child(tab_row)
         .child(info_row)
         .child(color_hex_row(ctx))
-        .children(channels);
+        .children(channels)
+        .child(recent_colors_row(ctx));
     section(ctx, t_str(ctx, |t| t.section_appearance), body)
 }
 
@@ -2056,6 +2311,7 @@ fn color_hex_row(ctx: Ctx) -> AnyElement {
             } else {
                 ctx.bump();
             }
+            remember_recent_color(ctx, color);
         }
         None => {
             let message = ctx.text().invalid_hex.to_string();
@@ -2216,7 +2472,8 @@ fn channel_row(ctx: Ctx, index: usize) -> AnyElement {
                         .rounded(px(6.0))
                         .bg(style_color(TEXT))
                 })
-                .on_change(on_change),
+                .on_change(on_change)
+                .on_change_end(move |_next: &SliderValue| remember_current_color(ctx)),
         )
         .child(
             input_el(ctx, buf, "")
@@ -2460,6 +2717,40 @@ fn presets_section(ctx: Ctx) -> AnyElement {
                     t_str(ctx, |t| t.delete_preset),
                     Some(120.0),
                     move || delete_current(ctx),
+                )),
+        ))
+        .child(row(
+            ctx,
+            view()
+                .flex_row()
+                .gap(move || px(8.0 * scale_of(ctx)))
+                .child(button_el(
+                    ctx,
+                    t_str(ctx, |t| t.rename_preset),
+                    Some(120.0),
+                    move || {
+                        ctx.edit(|model| {
+                            model.preset_name_action = Some(PresetNameAction::Rename);
+                            model.preset_menu_open = false;
+                            model.new_preset_open = false;
+                            model.pending_action = None;
+                        });
+                        ctx.bump();
+                    },
+                ))
+                .child(button_el(
+                    ctx,
+                    t_str(ctx, |t| t.copy_preset),
+                    Some(120.0),
+                    move || {
+                        ctx.edit(|model| {
+                            model.preset_name_action = Some(PresetNameAction::Copy);
+                            model.preset_menu_open = false;
+                            model.new_preset_open = false;
+                            model.pending_action = None;
+                        });
+                        ctx.bump();
+                    },
                 )),
         ))
         .child(row(
@@ -3159,6 +3450,13 @@ pub fn settings_content(ctx: Ctx) -> AnyElement {
         .child(when(
             move || {
                 ctx.touch();
+                ctx.model_now(|model| model.preset_name_action.is_some())
+            },
+            move || preset_name_modal(ctx),
+        ))
+        .child(when(
+            move || {
+                ctx.touch();
                 ctx.model_now(|model| model.pending_action.is_some())
             },
             move || confirm_modal(ctx),
@@ -3171,13 +3469,14 @@ pub fn settings_content(ctx: Ctx) -> AnyElement {
             if modifiers.ctrl || modifiers.alt || modifiers.shift || modifiers.cmd {
                 return;
             }
-            let (capture, hotkey_capture, pending, new_preset, menu_open) =
+            let (capture, hotkey_capture, pending, new_preset, name_action, menu_open) =
                 ctx.model_now(|model| {
                     (
                         model.capture.is_some(),
                         model.hotkey_capture.is_some(),
                         model.pending_action.is_some(),
                         model.new_preset_open,
+                        model.preset_name_action.is_some(),
                         model.preset_menu_open,
                     )
                 });
@@ -3189,6 +3488,9 @@ pub fn settings_content(ctx: Ctx) -> AnyElement {
                 ctx.bump();
             } else if new_preset {
                 ctx.edit(|model| model.new_preset_open = false);
+                ctx.bump();
+            } else if name_action {
+                ctx.edit(|model| model.preset_name_action = None);
                 ctx.bump();
             } else if menu_open {
                 ctx.edit(|model| model.preset_menu_open = false);

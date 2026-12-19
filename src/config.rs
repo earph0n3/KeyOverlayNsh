@@ -702,6 +702,73 @@ pub fn delete(dir: &Path, file_name: &str) -> Result<(), String> {
         .map_err(|error| format!("Could not delete {}: {error}", path.display()))
 }
 
+/// Renames a preset file, keeping its contents. The default preset stays
+/// `default.toml` so first-run creation never recreates a blank preset.
+pub fn rename_preset(dir: &Path, old_name: &str, new_name: &str) -> Result<String, String> {
+    let old_name = normalize_preset_name(old_name)?;
+    let new_name = normalize_preset_name(new_name)?;
+    if old_name == DEFAULT_PRESET {
+        return Err("The default preset cannot be renamed".to_string());
+    }
+    if old_name == new_name {
+        return Err("Preset name is unchanged".to_string());
+    }
+    ensure_presets(dir)?;
+    let old_path = resolve(dir, &old_name)?;
+    if !old_path.is_file() {
+        return Err(format!("Preset not found: {old_name}"));
+    }
+    let new_path = resolve(dir, &new_name)?;
+    if new_path.exists() {
+        return Err(format!("Preset already exists: {new_name}"));
+    }
+    std::fs::rename(&old_path, &new_path).map_err(|error| {
+        format!(
+            "Could not rename {} to {}: {error}",
+            old_path.display(),
+            new_path.display()
+        )
+    })?;
+    if let Err(error) = load(dir, &new_name) {
+        let _ = std::fs::rename(&new_path, &old_path);
+        return Err(error);
+    }
+    Ok(new_name)
+}
+
+/// Copies a preset file under a new name, preserving comments and layout.
+pub fn duplicate_preset(dir: &Path, source: &str, new_name: &str) -> Result<String, String> {
+    let source = normalize_preset_name(source)?;
+    let new_name = normalize_preset_name(new_name)?;
+    ensure_presets(dir)?;
+    let source_path = resolve(dir, &source)?;
+    if !source_path.is_file() {
+        return Err(format!("Preset not found: {source}"));
+    }
+    let new_path = resolve(dir, &new_name)?;
+    if new_path.exists() {
+        return Err(format!("Preset already exists: {new_name}"));
+    }
+    std::fs::copy(&source_path, &new_path).map_err(|error| {
+        format!(
+            "Could not copy {} to {}: {error}",
+            source_path.display(),
+            new_path.display()
+        )
+    })?;
+    if let Err(error) = load(dir, &new_name) {
+        let _ = std::fs::remove_file(&new_path);
+        return Err(error);
+    }
+    Ok(new_name)
+}
+
+/// Last modification time of a preset file, for the preset list.
+pub fn preset_modified(dir: &Path, file_name: &str) -> Option<std::time::SystemTime> {
+    let path = resolve(dir, file_name).ok()?;
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
 fn parse_key_styles(document: &DocumentMut, keys_len: usize) -> Vec<KeyStyle> {
     let mut styles = vec![KeyStyle::default(); keys_len];
     let Some(table) = document.get("key_styles").and_then(Item::as_table) else {
@@ -1121,6 +1188,29 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn presets_can_be_renamed_and_duplicated() {
+        let dir = scratch("rename-copy");
+        let config = sample();
+        let created = create(&dir, "raid", &config).unwrap();
+        let duplicated = duplicate_preset(&dir, &created, "raid-night").unwrap();
+        assert_eq!(duplicated, "raid-night.toml");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("presets").join(&duplicated)).unwrap(),
+            std::fs::read_to_string(dir.join("presets").join(&created)).unwrap()
+        );
+        assert!(duplicate_preset(&dir, &created, "raid-night").is_err());
+
+        let renamed = rename_preset(&dir, &duplicated, "raid-final").unwrap();
+        assert_eq!(renamed, "raid-final.toml");
+        assert!(!dir.join("presets").join(&duplicated).exists());
+        assert!(load(&dir, &renamed).is_ok());
+        assert!(rename_preset(&dir, &renamed, &created).is_err());
+        assert!(rename_preset(&dir, DEFAULT_PRESET, "renamed").is_err());
+        assert!(preset_modified(&dir, &renamed).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn presets_can_be_created_with_a_normalized_name_and_deleted() {
         let dir = scratch("create-delete");

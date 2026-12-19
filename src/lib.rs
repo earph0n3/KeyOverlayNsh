@@ -121,6 +121,12 @@ pub enum PendingAction {
     Revert,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresetNameAction {
+    Rename,
+    Copy,
+}
+
 pub struct Model {
     pub dir: PathBuf,
     pub preset_name: String,
@@ -169,8 +175,10 @@ pub struct Model {
     pub new_preset_template: Option<config::PresetTemplate>,
     pub expanded_key: Option<usize>,
     pub pending_action: Option<PendingAction>,
+    pub preset_name_action: Option<PresetNameAction>,
     pub background_mode_menu_open: bool,
     pub status: Option<(String, Instant)>,
+    pub recent_colors: Vec<config::Color>,
 }
 
 impl Model {
@@ -181,6 +189,7 @@ impl Model {
         let custom_themes = themes::load_custom(&dir);
         let mut state = statefile::load(&dir);
         state.last_preset = Some(preset_name.clone());
+        let recent_colors = state.recent_colors.clone();
         let hotkeys = Hotkeys::load(&dir);
         let mut model = Self {
             dir,
@@ -227,8 +236,10 @@ impl Model {
             new_preset_template: None,
             expanded_key: None,
             pending_action: None,
+            preset_name_action: None,
             background_mode_menu_open: false,
             status: None,
+            recent_colors,
         };
         model.rescan_images();
         model.rebuild().map_err(StartupError::InvalidKey)?;
@@ -539,6 +550,14 @@ impl Ctx {
         self.bump();
     }
 
+    /// Persists the non-preset app state (position, counters, recent colors).
+    pub fn save_state(&self) {
+        let saved = self.model_now(|model| (model.dir.clone(), model.state.clone()));
+        if let Err(error) = statefile::save(&saved.0, &saved.1) {
+            log::warn!("{error}");
+        }
+    }
+
     pub fn text(&self) -> &'static lang::Text {
         lang::text(self.model_now(|model| model.config.language))
     }
@@ -728,6 +747,7 @@ impl Ctx {
             model.capture = None;
             model.expanded_key = None;
             model.pending_action = None;
+            model.preset_name_action = None;
             model.preset_menu_open = false;
             model.background_name.clear();
             model.preview_test.stop();
@@ -1599,6 +1619,7 @@ pub fn App() -> impl IntoElement {
                     || model.capture.is_some()
                     || model.hotkey_capture.is_some()
                     || model.pending_action.is_some()
+                    || model.preset_name_action.is_some()
                     || model.new_preset_open
                     || model.preset_menu_open;
                 attributes.close_on_escape = Some(!blocked);
@@ -1617,6 +1638,7 @@ pub fn App() -> impl IntoElement {
                     model.hotkey_capture = None;
                     model.hotkey_capture_armed = true;
                     model.pending_action = None;
+                    model.preset_name_action = None;
                     model.new_preset_open = false;
                     model.new_preset_template = None;
                     model.expanded_key = None;

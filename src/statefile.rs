@@ -6,6 +6,8 @@ use std::path::Path;
 
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
+use crate::config::{self, Color};
+
 const STATE_FILE: &str = "state.toml";
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -16,6 +18,8 @@ pub struct AppState {
     pub counters: BTreeMap<String, Vec<u32>>,
     /// Persistent total presses, keyed by preset file name.
     pub totals: BTreeMap<String, u64>,
+    /// Most recently used colors, newest first (at most 12).
+    pub recent_colors: Vec<Color>,
 }
 
 pub fn load(dir: &Path) -> AppState {
@@ -60,11 +64,24 @@ pub fn load(dir: &Path) -> AppState {
             }
         }
     }
+    let recent_colors = document
+        .get("recent_colors")
+        .and_then(Item::as_array)
+        .map(|array| {
+            array
+                .iter()
+                .filter_map(|value| value.as_str())
+                .filter_map(config::parse_color)
+                .take(12)
+                .collect()
+        })
+        .unwrap_or_default();
     AppState {
         overlay_position,
         last_preset,
         counters,
         totals,
+        recent_colors,
     }
 }
 
@@ -95,6 +112,13 @@ pub fn save(dir: &Path, state: &AppState) -> Result<(), String> {
         }
         document["totals"] = Item::Table(table);
     }
+    if !state.recent_colors.is_empty() {
+        let mut array = Array::new();
+        for color in state.recent_colors.iter().take(12) {
+            array.push(config::hex(*color));
+        }
+        document["recent_colors"] = value(array);
+    }
     std::fs::create_dir_all(dir)
         .map_err(|error| format!("Could not create {}: {error}", dir.display()))?;
     std::fs::write(dir.join(STATE_FILE), document.to_string())
@@ -122,6 +146,20 @@ mod tests {
         };
         state.counters.insert("osu.toml".to_string(), vec![3, 7]);
         state.totals.insert("osu.toml".to_string(), 10);
+        state.recent_colors = vec![
+            Color {
+                r: 88,
+                g: 166,
+                b: 255,
+                a: 255,
+            },
+            Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 128,
+            },
+        ];
         save(&dir, &state).unwrap();
         assert_eq!(load(&dir), state);
         let _ = std::fs::remove_dir_all(dir);
