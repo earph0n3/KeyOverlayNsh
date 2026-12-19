@@ -234,6 +234,8 @@ mod tests {
             transparent_background: false,
             click_through: false,
             always_on_top: false,
+            auto_show_process: false,
+            target_process: String::new(),
         }
     }
 

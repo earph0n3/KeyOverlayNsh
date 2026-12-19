@@ -203,6 +203,9 @@ pub struct Config {
     /// Let the mouse pass through the overlay to whatever is behind it.
     pub click_through: bool,
     pub always_on_top: bool,
+    /// Show the overlay only while the configured process is foreground.
+    pub auto_show_process: bool,
+    pub target_process: String,
 }
 
 impl Config {
@@ -441,6 +444,12 @@ pub fn load(dir: &Path, file_name: &str) -> Result<Config, String> {
         transparent_background: flag(&document, "transparent_background"),
         click_through: flag(&document, "click_through"),
         always_on_top: flag(&document, "always_on_top"),
+        auto_show_process: flag(&document, "auto_show_process"),
+        target_process: document
+            .get("target_process")
+            .and_then(Item::as_str)
+            .unwrap_or_default()
+            .to_string(),
     };
 
     if config.keys.is_empty() {
@@ -537,6 +546,16 @@ pub fn save(dir: &Path, file_name: &str, config: &Config) -> Result<(), String> 
     );
     set(&mut document, "click_through", value(config.click_through));
     set(&mut document, "always_on_top", value(config.always_on_top));
+    set(
+        &mut document,
+        "auto_show_process",
+        value(config.auto_show_process),
+    );
+    set(
+        &mut document,
+        "target_process",
+        value(config.target_process.as_str()),
+    );
 
     std::fs::write(&path, document.to_string())
         .map_err(|e| format!("Could not write {}: {e}", path.display()))
@@ -998,6 +1017,8 @@ mod tests {
             transparent_background: false,
             click_through: false,
             always_on_top: false,
+            auto_show_process: false,
+            target_process: String::new(),
         }
     }
 
@@ -1289,6 +1310,34 @@ mod tests {
         assert_eq!(defaults.stats_position, StatPosition::TopLeft);
         assert_eq!(defaults.press_scale, 0);
         assert_eq!(defaults.press_duration_ms, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn process_auto_show_fields_round_trip_with_defaults() {
+        let dir = scratch("process-auto-show");
+        let file = "process.toml";
+        let mut config = sample();
+        config.auto_show_process = true;
+        config.target_process = "osu!.exe".into();
+        save(&dir, file, &config).unwrap();
+        let loaded = load(&dir, file).unwrap();
+        assert!(loaded.auto_show_process);
+        assert_eq!(loaded.target_process, "osu!.exe");
+
+        let old = TEMPLATE
+            .lines()
+            .filter(|line| {
+                !["auto_show_process", "target_process"]
+                    .iter()
+                    .any(|key| line.starts_with(key))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(dir.join("presets").join(file), old).unwrap();
+        let defaults = load(&dir, file).unwrap();
+        assert!(!defaults.auto_show_process);
+        assert!(defaults.target_process.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

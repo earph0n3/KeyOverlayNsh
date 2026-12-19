@@ -130,6 +130,13 @@ in `src/main.rs` so `cargo run` enforces it too.
 - The original KeyOverlay icon is embedded in the executable via `build.rs`
   (`assets/icon.ico`), used by `nsh.json` (`assets/icon.png`) for `nsh run` and
   packaging, and shown by the NSH windows and tray.
+- Process auto-show: the Window page can show the overlay only while a
+  configured foreground process is active (`auto_show_process`,
+  `target_process`, e.g. `osu!.exe`; the `.exe` suffix and a full path are
+  accepted). Foreground matching is polled on a 250 ms timer independent of
+  display frames, so it still reacts when the overlay and settings windows
+  are hidden. The manual show/hide master switch and hotkey remain in control:
+  auto-show never overrides a disabled overlay.
 - Background images in `Resources/` are read by Rust and passed to the canvas
   as `data:` URIs, so no filesystem capability is needed for them. The
   Background section lists every image with a thumbnail, file name and pixel
@@ -164,6 +171,7 @@ in `src/main.rs` so `cargo run` enforces it too.
 | `src/hotkeys.rs` | `hotkeys.toml` load/save, validation and conflict checks |
 | `src/statefile.rs` | Saved overlay position and last preset |
 | `src/preview.rs` | Scripted preview-test animation (isolated from real input/counters) |
+| `src/process.rs` | Foreground process lookup and target-name matching for auto-show |
 | `src/themes.rs` | Built-in color themes and custom themes (`themes.toml`) |
 | `src/appdir.rs` | Writable data directory and first-run migration |
 | `src/filedialog.rs` | Native open/save file dialogs |

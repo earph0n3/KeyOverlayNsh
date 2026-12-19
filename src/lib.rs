@@ -14,6 +14,7 @@ mod lang;
 mod layout;
 mod overlay;
 mod preview;
+mod process;
 mod settings;
 mod state;
 mod statefile;
@@ -44,6 +45,7 @@ use crate::state::KeySlot;
 /// display's DPI itself).
 pub const UI_BASE_SCALE: f32 = 1.1;
 pub const SETTINGS_SIZE: (f32, f32) = (980.0, 780.0);
+const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Capabilities the app declares (`nsh.json` carries the same object for
 /// `nsh run` / `nsh package`; `cargo run` applies this one).
@@ -148,6 +150,8 @@ pub struct Model {
     pub hotkey_capture: Option<HotkeyAction>,
     pub hotkey_capture_armed: bool,
     pub overlay_visible: bool,
+    pub overlay_shown: bool,
+    pub process_matched: bool,
 
     // Settings UI transient state.
     pub color_tab: usize,
@@ -205,6 +209,8 @@ impl Model {
             hotkey_capture: None,
             hotkey_capture_armed: true,
             overlay_visible: true,
+            overlay_shown: true,
+            process_matched: true,
             color_tab: 0,
             capture: None,
             capture_armed: true,
@@ -258,6 +264,27 @@ impl Model {
         self.press_times.clear();
         self.counters_dirty = false;
         self.last_counter_save = Instant::now();
+    }
+
+    fn auto_show_active(&self) -> bool {
+        process::auto_show_active(self.config.auto_show_process, &self.config.target_process)
+    }
+
+    fn desired_overlay_visible(&self) -> bool {
+        process::desired_overlay_visible(
+            self.overlay_visible,
+            self.auto_show_active(),
+            self.process_matched,
+        )
+    }
+
+    /// Queries the current foreground process and stores the match result.
+    fn refresh_process_match(&mut self) {
+        if self.auto_show_active() {
+            self.process_matched = process::foreground_process_matches(&self.config.target_process);
+        } else {
+            self.process_matched = true;
+        }
     }
 
     /// Stores the current counters for this preset when cumulative counting
@@ -457,6 +484,26 @@ impl Ctx {
         let _ = self.revision.get();
     }
 
+    /// Applies the effective overlay visibility to the real window, taking
+    /// the manual master switch and the auto-show process match into account.
+    pub fn apply_overlay_visibility(&self) {
+        let (desired, changed) = self.edit(|model| {
+            let desired = model.desired_overlay_visible();
+            let changed = model.overlay_shown != desired;
+            model.overlay_shown = desired;
+            (desired, changed)
+        });
+        if changed
+            && let Some(window) = self.overlay_window.with(|slot| slot.clone())
+        {
+            if desired {
+                window.show();
+            } else {
+                window.hide();
+            }
+        }
+    }
+
     /// Runs `f` with the model, subscribing to configuration changes.
     pub fn model<R>(&self, f: impl FnOnce(&Model) -> R) -> R {
         self.touch();
@@ -489,10 +536,15 @@ impl Ctx {
     pub fn config_changed(&self) {
         let result = self.edit(|model| {
             model.preset_dirty = true;
-            model.rebuild()
+            let result = model.rebuild();
+            if result.is_ok() {
+                model.refresh_process_match();
+            }
+            result
         });
         if result.is_ok() {
             self.resize_overlay();
+            self.apply_overlay_visibility();
         }
         let message = match result {
             Ok(()) => self.text().status_applied.to_string(),
@@ -526,11 +578,18 @@ impl Ctx {
     /// Rebuilds derived data without marking the preset dirty (startup,
     /// hotkey capture, preset load).
     pub fn apply_config(&self) {
-        let result = self.edit(|model| model.rebuild());
+        let result = self.edit(|model| {
+            let result = model.rebuild();
+            if result.is_ok() {
+                model.refresh_process_match();
+            }
+            result
+        });
         if let Err(error) = result {
             self.set_status(error);
         } else {
             self.resize_overlay();
+            self.apply_overlay_visibility();
             self.bump();
         }
     }
@@ -568,17 +627,11 @@ impl Ctx {
     }
 
     pub fn toggle_overlay_visible(&self) {
-        let visible = self.edit(|model| {
+        self.edit(|model| {
             model.overlay_visible = !model.overlay_visible;
-            model.overlay_visible
+            model.refresh_process_match();
         });
-        if let Some(window) = self.overlay_window.with(|slot| slot.clone()) {
-            if visible {
-                window.show();
-            } else {
-                window.hide();
-            }
-        }
+        self.apply_overlay_visibility();
         self.bump();
     }
 
@@ -1175,6 +1228,22 @@ fn start_tick_loop(ctx: Ctx) {
     });
 }
 
+/// Polls the foreground process on a timer so auto-show still reacts when
+/// every app window (overlay and settings) is hidden and display frames are
+/// no longer requested.
+fn start_process_watch(ctx: Ctx) {
+    set_interval(PROCESS_POLL_INTERVAL, move || {
+        let active = ctx.model_now(|model| model.auto_show_active());
+        if active {
+            ctx.edit(|model| model.refresh_process_match());
+            ctx.apply_overlay_visibility();
+        } else if ctx.model_now(|model| !model.process_matched) {
+            ctx.edit(|model| model.process_matched = true);
+            ctx.apply_overlay_visibility();
+        }
+    });
+}
+
 fn setup_tray(ctx: Ctx) {
     let cache = stored(String::new());
     effect(move || {
@@ -1281,6 +1350,11 @@ fn overlay_content(ctx: Ctx) -> impl IntoElement {
                 ),
             ));
         }
+        let desired = ctx.model_now(|model| model.desired_overlay_visible());
+        ctx.edit(|model| model.overlay_shown = desired);
+        if !desired {
+            window.hide();
+        }
         let context = ctx;
         window.on_bounds_change(move |bounds| {
             context.save_overlay_bounds(bounds.origin.x.0, bounds.origin.y.0);
@@ -1350,6 +1424,7 @@ pub fn App() -> impl IntoElement {
     };
 
     start_tick_loop(ctx);
+    start_process_watch(ctx);
     ctx.apply_hotkeys();
     setup_tray(ctx);
     spawn(async move {

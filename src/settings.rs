@@ -496,6 +496,10 @@ fn set_bool_always_on_top(c: &mut Config) {
     c.always_on_top = !c.always_on_top;
 }
 
+fn set_bool_auto_show_process(c: &mut Config) {
+    c.auto_show_process = !c.auto_show_process;
+}
+
 // --- Actions ----------------------------------------------------------------
 
 fn save_current_preset(ctx: Ctx) -> Result<(), String> {
@@ -2319,6 +2323,42 @@ fn window_section(ctx: Ctx) -> AnyElement {
     section(ctx, t_str(ctx, |t| t.section_window), body)
 }
 
+fn process_section(ctx: Ctx) -> AnyElement {
+    let body = view()
+        .flex_col()
+        .w_full()
+        .gap_y(move || px(4.0 * scale_of(ctx)))
+        .child(toggle_row(
+            ctx,
+            t_str(ctx, |t| t.auto_show_process),
+            |c| c.auto_show_process,
+            set_bool_auto_show_process,
+        ))
+        .child(row(
+            ctx,
+            view()
+                .flex_row()
+                .items_center()
+                .w_full()
+                .gap(move || px(8.0 * scale_of(ctx)))
+                .child(
+                    t_lang(ctx, |t| t.target_process, TEXT_DIM, 13.0)
+                        .w(move || px(168.0 * scale_of(ctx)))
+                        .flex_shrink(0.0)
+                        .truncate(),
+                )
+                .child(text_field(
+                    ctx,
+                    Some(260.0),
+                    |model| model.config.target_process.clone(),
+                    |model, value| model.config.target_process = value,
+                    t_str(ctx, |t| t.target_process_hint),
+                )),
+        ))
+        .child(t_lang(ctx, |t| t.target_process_hint, TEXT_DIM, 12.0));
+    section(ctx, t_str(ctx, |t| t.section_process), body)
+}
+
 fn presets_section(ctx: Ctx) -> AnyElement {
     let body = view()
         .flex_col()
@@ -2879,7 +2919,9 @@ fn page_content(ctx: Ctx) -> AnyElement {
             SettingsPage::Animation => column
                 .child(animation_section(ctx))
                 .child(stats_section(ctx)),
-            SettingsPage::Window => column.child(window_section(ctx)),
+            SettingsPage::Window => column
+                .child(window_section(ctx))
+                .child(process_section(ctx)),
             SettingsPage::Hotkeys => column.child(hotkeys_section(ctx)),
             SettingsPage::Presets => column.child(presets_section(ctx)),
             SettingsPage::Interface => column
