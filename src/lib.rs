@@ -21,7 +21,9 @@ mod state;
 mod statefile;
 mod themes;
 
+use std::future::poll_fn;
 use std::path::{Path, PathBuf};
+use std::task::Poll;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use nsh_core::desktop::{
@@ -55,7 +57,7 @@ pub const CAPABILITIES_JSON: &str = r#"{
   "windows": {
     "kinds": ["normal", "overlay"],
     "levels": ["normal", "floating", "aboveDock"],
-    "max": 4,
+    "max": 12,
     "overlay": true
   }
 }"#;
@@ -503,7 +505,6 @@ fn thumbnail_uri(path: &Path) -> Option<String> {
     pub page: Signal<SettingsPage>,
     pub overlay_window: Stored<Option<nsh_core::element::desktop::WindowRef>>,
     pub settings_window: Stored<Option<nsh_core::element::desktop::WindowRef>>,
-    pub overlay_hooks: Stored<bool>,
     placement_revision: Signal<u64>,
 }
 
@@ -1021,7 +1022,6 @@ fn build_ctx() -> Result<Ctx, (StartupError, PathBuf)> {
             page: signal(SettingsPage::Layout),
             overlay_window: stored(None),
             settings_window: stored(None),
-            overlay_hooks: stored(false),
             placement_revision: signal(0_u64),
         })
         }
@@ -1252,15 +1252,23 @@ struct FramePacer {
 }
 
 impl FramePacer {
-    fn should_tick(&mut self, at: Instant, period: Duration) -> bool {
+    fn sync_period(&mut self, period: Duration) {
         if period != self.period {
             self.period = period;
             self.next_due = None;
         }
+    }
+
+    fn tolerance(&self) -> Duration {
+        (self.period / 4).min(Duration::from_millis(1))
+    }
+
+    fn should_tick(&mut self, at: Instant, period: Duration) -> bool {
+        self.sync_period(period);
         if period.is_zero() {
             return true;
         }
-        let tolerance = (period / 4).min(Duration::from_millis(1));
+        let tolerance = self.tolerance();
         match self.next_due {
             None => {
                 self.next_due = Some(at + period);
@@ -1337,26 +1345,64 @@ mod frame_pacer_tests {
     }
 }
 
+fn run_tick(ctx: Ctx, at: Instant, last: &mut Option<Instant>) {
+    let dt = last.map_or(0.0, |last| {
+        at.saturating_duration_since(last).as_secs_f32()
+    });
+    if last.is_some_and(|last| {
+        at.saturating_duration_since(last) > Duration::from_millis(250)
+    }) {
+        input::discard_presses();
+    }
+    *last = Some(at);
+    tick(ctx, dt);
+}
+
 fn start_tick_loop(ctx: Ctx) {
     spawn(async move {
         let mut pacer = FramePacer::default();
         let mut last: Option<Instant> = None;
         loop {
-            let at = next_frame().await;
             let period = ctx.model_now(|model| model.period);
-            if !pacer.should_tick(at, period) {
+            if period.is_zero() {
+                let at = next_frame().await;
+                pacer.should_tick(at, period);
+                run_tick(ctx, at, &mut last);
                 continue;
             }
-            let dt = last.map_or(0.0, |last| {
-                at.saturating_duration_since(last).as_secs_f32()
-            });
-            if last.is_some_and(|last| {
-                at.saturating_duration_since(last) > Duration::from_millis(250)
-            }) {
-                input::discard_presses();
+            let now = Instant::now();
+            pacer.sync_period(period);
+            let Some(due) = pacer.next_due else {
+                if pacer.should_tick(now, period) {
+                    run_tick(ctx, now, &mut last);
+                }
+                continue;
+            };
+            let tolerance = pacer.tolerance();
+            if now >= due + tolerance {
+                if pacer.should_tick(now, period) {
+                    run_tick(ctx, now, &mut last);
+                }
+                continue;
             }
-            last = Some(at);
-            tick(ctx, dt);
+            // DWM's frame ticker can slow down or stall while a fullscreen
+            // game owns the GPU. Race it with the tick deadline so animation
+            // keeps its configured cadence even when DwmFlush is late.
+            let mut frame = Box::pin(next_frame());
+            let mut timeout = Box::pin(timer_until(due + tolerance));
+            let at = poll_fn(move |cx| {
+                if let Poll::Ready(at) = frame.as_mut().poll(cx) {
+                    return Poll::Ready(at);
+                }
+                if timeout.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Instant::now());
+                }
+                Poll::Pending
+            })
+            .await;
+            if pacer.should_tick(at, period) {
+                run_tick(ctx, at, &mut last);
+            }
         }
     });
 }
@@ -1515,23 +1561,11 @@ fn overlay_content(ctx: Ctx) -> impl IntoElement {
     let window = current_window();
     ctx.overlay_window
         .with(|slot| *slot = Some(window.clone()));
-    let first = ctx
-        .overlay_hooks
-        .with(|installed| {
-            if *installed {
-                false
-            } else {
-                *installed = true;
-                true
-            }
-        });
-    if first {
-        bind_placement(ctx, None);
-        let desired = ctx.model_now(|model| model.desired_overlay_visible());
-        ctx.edit(|model| model.overlay_shown = desired);
-        if !desired {
-            window.hide();
-        }
+    bind_placement(ctx, None);
+    let desired = ctx.model_now(|model| model.desired_overlay_visible());
+    ctx.edit(|model| model.overlay_shown = desired);
+    if !desired {
+        window.hide();
     }
 
     let press = ctx;
@@ -1660,6 +1694,38 @@ fn layer_content(ctx: Ctx, layer: AuxLayer) -> impl IntoElement {
         }).flex_1())
 }
 
+fn overlay_attributes(ctx: Ctx, transparent: bool) -> impl Fn() -> WindowAttributes + 'static {
+    move || {
+        let _ = ctx.revision.get();
+        let _ = pixel_ratio();
+        ctx.model_now(|model| {
+            let cfg = &model.config;
+            let mut attributes = WindowAttributes::default();
+            // Opaque presets use a real opaque swap chain: no DirectComposition
+            // alpha pass over a fullscreen game. Transparent presets use NSH's
+            // premultiplied composition window.
+            attributes.transparent = Some(transparent);
+            attributes.pointer_events = Some(if cfg.click_through {
+                WindowPointerEvents::None
+            } else {
+                WindowPointerEvents::Auto
+            });
+            attributes.level = Some(if cfg.always_on_top {
+                WindowLevel::AboveDock
+            } else {
+                WindowLevel::Normal
+            });
+            attributes.movable = Some(true);
+            attributes.resizable = Some(false);
+            attributes.focusable = Some(!cfg.click_through);
+            attributes.activate = Some(false);
+            attributes.taskbar = Some(false);
+            attributes.shadow = Some(false);
+            attributes
+        })
+    }
+}
+
 #[component]
 pub fn App() -> impl IntoElement {
     let ctx = match build_ctx() {
@@ -1718,62 +1784,50 @@ pub fn App() -> impl IntoElement {
         )
     });
 
-    let overlay_attributes = move || {
-            let _ = ctx.revision.get();
-            let _ = pixel_ratio();
-            ctx.model_now(|model| {
-                let cfg = &model.config;
-                let mut attributes = WindowAttributes::default();
-                // Always a transparent (layered/composited) window: opaque mode
-                // is just an opaque background drawn by the canvas. NSH cannot
-                // change `transparent` after a window opens.
-                attributes.transparent = Some(true);
-                attributes.pointer_events = Some(if cfg.click_through {
-                    WindowPointerEvents::None
-                } else {
-                    WindowPointerEvents::Auto
-                });
-                attributes.level = Some(if cfg.always_on_top {
-                    WindowLevel::AboveDock
-                } else {
-                    WindowLevel::Normal
-                });
-                attributes.movable = Some(true);
-                attributes.resizable = Some(false);
-                attributes.focusable = Some(!cfg.click_through);
-                attributes.activate = Some(false);
-                attributes.taskbar = Some(false);
-                attributes.shadow = Some(false);
-                attributes
-            })
+    let overlay_window = |id: &'static str, transparent: bool| {
+        app_window()
+            .id(id)
+            .kind(WindowKind::Overlay)
+            .title("KeyOverlay")
+            .default_size(size(
+                px(initial_size.0 / initial_ratio),
+                px(initial_size.1 / initial_ratio),
+            ))
+            .attributes(overlay_attributes(ctx, transparent))
+            // `transparent` is fixed when a window opens: switching an opaque
+            // preset to a see-through one opens the matching window instead.
+            .open(move || ctx.model(|m| m.config.transparent_background == transparent))
+            .content(move || overlay_content(ctx))
     };
-    let overlay_window = app_window()
-        .id("overlay")
-        .kind(WindowKind::Overlay)
-        .title("KeyOverlay")
-        .default_size(size(
-            px(initial_size.0 / initial_ratio),
-            px(initial_size.1 / initial_ratio),
-        ))
-        .attributes(overlay_attributes)
-        .content(move || overlay_content(ctx));
 
-    let auxiliary = |layer: AuxLayer| {
+    let auxiliary = |layer: AuxLayer, transparent: bool| {
         let (id, title) = match layer {
             AuxLayer::Stats => ("stats", "KeyOverlay Stats"),
             AuxLayer::Text => ("caption", "KeyOverlay Text"),
         };
+        let window_id = if transparent {
+            id
+        } else {
+            match layer {
+                AuxLayer::Stats => "stats-opaque",
+                AuxLayer::Text => "caption-opaque",
+            }
+        };
         let dimensions = ctx.model_now(|m| layer.config(&m.config));
         app_window()
-            .id(id)
+            .id(window_id)
             .kind(WindowKind::Overlay)
             .title(title)
             .default_size(size(
                 px(dimensions.width as f32 / initial_ratio),
                 px(dimensions.height as f32 / initial_ratio),
             ))
-            .attributes(overlay_attributes)
-            .open(move || ctx.model(|m| m.overlay_shown && layer.visible(&m.config)))
+            .attributes(overlay_attributes(ctx, transparent))
+            .open(move || ctx.model(|m| {
+                m.overlay_shown
+                    && layer.visible(&m.config)
+                    && m.config.transparent_background == transparent
+            }))
             .content(move || layer_content(ctx, layer))
     };
 
@@ -1838,9 +1892,12 @@ pub fn App() -> impl IntoElement {
         });
 
     view()
-        .child(overlay_window)
-        .child(auxiliary(AuxLayer::Stats))
-        .child(auxiliary(AuxLayer::Text))
+        .child(overlay_window("overlay", true))
+        .child(overlay_window("overlay-opaque", false))
+        .child(auxiliary(AuxLayer::Stats, true))
+        .child(auxiliary(AuxLayer::Stats, false))
+        .child(auxiliary(AuxLayer::Text, true))
+        .child(auxiliary(AuxLayer::Text, false))
         .child(settings_window)
         .into_element()
 }

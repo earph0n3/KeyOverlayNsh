@@ -75,7 +75,7 @@ restored on the next launch.
     "windows": {
       "kinds": ["normal", "overlay"],
       "levels": ["normal", "floating", "aboveDock"],
-      "max": 4,
+      "max": 12,
       "overlay": true
     }
   }
@@ -93,10 +93,15 @@ in `src/main.rs` so `cargo run` enforces it too.
   (Direct2D on Windows). The scene order, colours, bars, counters, fading
   strips and background modes are preserved. The embedded Consolas face is
   shipped as an NSH asset; missing glyphs (CJK) use the system fallback.
-- The overlay window is always an NSH transparent/composited window; opaque
-  mode (`transparent_background = false`) draws an opaque background on the
-  canvas. NSH cannot change a window's `transparent` attribute after it opens,
-  so the canvas owns that distinction.
+- Opaque presets (`transparent_background = false`) open a normal flip-model
+  opaque NSH window, avoiding DirectComposition alpha blending over a
+  fullscreen game. Transparent presets open the NSH premultiplied-composition
+  window; switching presets or toggling the setting opens the matching window
+  because NSH cannot change `transparent` after a window opens. Transparent
+  bar fading uses per-bar alpha/gradients instead of a per-frame
+  `DestinationOut` offscreen composite, and the tick loop races compositor
+  frames with a timer deadline so a late `DwmFlush` during gameplay does not
+  lower the configured `max_fps` cadence.
 - The settings window uses a left navigation column (Layout, Keys, Appearance,
   Animation, Window, Hotkeys, Presets, Interface), a fixed top bar with the
   preset selector, Save / Revert / Save as, unsaved indicator and window

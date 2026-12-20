@@ -1742,6 +1742,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn transparent_bar_fade_does_not_use_expensive_composites() {
+        use nsh_core::canvas::{CanvasOp, Composite};
+        use nsh_core::prelude::Painter;
+        let mut cfg = sample();
+        cfg.transparent_background = true;
+        cfg.background_color.a = 0;
+        cfg.fading = true;
+        let squares = crate::layout::create_squares(2, cfg.outline_thickness, cfg.key_size, cfg.margin, cfg.window_width, 1.0);
+        let mut slots = vec![crate::state::KeySlot::new(), crate::state::KeySlot::new()];
+        slots[0].bars.push(crate::state::Bar { x: 25.0, y: 120.0, w: 80.0, h: 10.0 });
+        let drawing = crate::overlay::paint_scene(
+            Painter::new(),
+            crate::overlay::Scene {
+                config: &cfg,
+                squares: &squares,
+                labels: &["Z".into(), "X".into()],
+                slots: &slots,
+                background: None,
+                total_presses: 0,
+                kps: 0,
+                scale: 1.0,
+                offset: (0.0, 0.0),
+            },
+        ).finish();
+        assert!(
+            !drawing.ops.iter().any(|op| matches!(op, CanvasOp::Composite(Composite::DestinationOut))),
+            "transparent-bar fade must not force offscreen composites"
+        );
+    }
+
     /// Distance between the first two squares, i.e. what the user sees as the
     /// gap between keys.
     fn spacing(config: &Config) -> f32 {

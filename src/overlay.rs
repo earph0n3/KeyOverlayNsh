@@ -248,30 +248,64 @@ pub fn paint_scene(p: Painter, scene: Scene<'_>) -> Painter {
 
     let char_size = crate::layout::char_size(cfg.key_size) as f32;
 
+    // Fading strip, matching `Fading.GetBackgroundColorFadingTexture`.
+    //
+    // The original builds 255 stacked strips of decreasing alpha. A composite
+    // other than SourceOver forces NSH to record the destination offscreen and
+    // combine it again, and a DestinationOut strip per frame makes a
+    // transparent overlay much heavier on the GPU. When there is no background
+    // image to tint, fade each bar directly with a SourceOver gradient instead
+    // (same alpha curve; no offscreen combine).
+    let fade_height = if cfg.fading { 510.0 * h / 960.0 } else { 0.0 };
+    let bar_fade = fade_height > 0.0
+        && scene.background.is_none()
+        && cfg.transparent_background
+        && cfg.background_color.a == 0;
+
     // Keep the fade behind movable keys, including keys in the top row.
     for (index, slot) in scene.slots.iter().enumerate() {
         let color = cfg.key_styles.get(index).and_then(|s| s.bar_color).unwrap_or(cfg.bar_color);
         for bar in &slot.bars {
-            p = fill_rect(p, bar.x, bar.y, bar.w, bar.h, color);
+            if color.a == 0 || bar.w <= 0.0 || bar.h <= 0.0 {
+                continue;
+            }
+            if bar_fade && bar.y + bar.h < fade_height {
+                if bar.h <= 16.0 {
+                    // Across a hit bar a few pixels tall one solid alpha step
+                    // is indistinguishable from the gradient and needs no
+                    // gradient brush per bar per frame.
+                    let y = (bar.y + bar.h / 2.0).clamp(0.0, fade_height);
+                    let mut faded = color;
+                    faded.a = (color.a as f32 * y / fade_height).round() as u8;
+                    p = fill_rect(p, bar.x, bar.y, bar.w, bar.h, faded);
+                } else {
+                    let rgb = |a| Rgba {
+                        r: color.r as f32 / 255.0,
+                        g: color.g as f32 / 255.0,
+                        b: color.b as f32 / 255.0,
+                        a,
+                    };
+                    let gradient = CanvasGradient::linear(
+                        point(px(0.0), px(0.0)),
+                        point(px(0.0), px(fade_height)),
+                    )
+                    .add_color_stop(percentage(0.0), rgb(0.0))
+                    .add_color_stop(percentage(1.0), rgb(color.a as f32 / 255.0));
+                    p = p
+                        .fill_style(gradient)
+                        .fill_rect(bar.x, bar.y, bar.w, bar.h);
+                }
+            } else {
+                p = fill_rect(p, bar.x, bar.y, bar.w, bar.h, color);
+            }
         }
     }
 
-    // Fading strip, matching `Fading.GetBackgroundColorFadingTexture`.
-    //
-    // The original builds 255 stacked strips of decreasing alpha. In NSH a
-    // composite other than SourceOver (needed for a see-through background)
-    // records the destination and combines it again per operation, so 255
-    // DestinationOut strips cost hundreds of offscreen combines each frame.
-    // One linear gradient over the same height produces the same fade in a
-    // single composite operation.
-    if cfg.fading {
-        let ratio_y = h / 960.0;
-        let height = 510.0 * ratio_y;
+    if cfg.fading && !bar_fade {
+        let height = fade_height;
         if w > 0.0 && height > 0.0 {
             let (composite, opacity) = if !cfg.transparent_background {
                 (Composite::SourceOver, 1.0)
-            } else if cfg.background_color.a == 0 {
-                (Composite::DestinationOut, 1.0)
             } else {
                 (
                     Composite::SourceOver,
