@@ -4,7 +4,7 @@
 //! canvas scene as the overlay, and `Save preset` writes the selected TOML
 //! file back (keeping comments and unknown keys, through `config::save`).
 
-use nsh_base::{SliderValue, input, slider};
+use nsh_base::{ColorPickerEvent, SliderValue, color_area, color_picker, color_slider, input, slider};
 use nsh_core::prelude::*;
 
 use crate::config::{
@@ -14,25 +14,25 @@ use crate::filedialog;
 use crate::hotkeys::{self, Action as HotkeyAction};
 use crate::keys;
 use crate::lang;
-use crate::overlay::{self, CONSOLAS, style_color};
+use crate::overlay::{self, style_color};
 use crate::themes::{self, BuiltinTheme, ThemeColors};
 use crate::{
     Ctx, ImageEntry, Model, PendingAction, PresetNameAction, SettingsPage, UI_BASE_SCALE,
     hotkey_action_label,
 };
 
-const BG: u32 = 0x161920ff;
-const SIDEBAR: u32 = 0x1c2029ff;
-const PANEL: u32 = 0x22252dff;
-const ROW: u32 = 0x2b2f39ff;
-const CONTROL: u32 = 0x373c48ff;
-const CONTROL_HOT: u32 = 0x484f5eff;
-const ACCENT: u32 = 0x58a6ffff;
-const SELECTED: u32 = 0x285b91ff;
-const BUTTON: u32 = 0x3e4452ff;
-const BUTTON_HOT: u32 = 0x50586aff;
-const TEXT: u32 = 0xe9ecf2ff;
-const TEXT_DIM: u32 = 0x9ea5b4ff;
+const BG: u32 = 0x10131bff;
+const SIDEBAR: u32 = 0x151923ff;
+const PANEL: u32 = 0x1c212eff;
+const ROW: u32 = 0x2b3344ff;
+const CONTROL: u32 = 0x344058ff;
+const CONTROL_HOT: u32 = 0x414e69ff;
+const ACCENT: u32 = 0x83baffff;
+const SELECTED: u32 = 0x304e82ff;
+const BUTTON: u32 = 0x303a50ff;
+const BUTTON_HOT: u32 = 0x404f6cff;
+const TEXT: u32 = 0xf0f4fcff;
+const TEXT_DIM: u32 = 0xa5b2cbff;
 const WARN: u32 = 0xffb454ff;
 const ERROR: u32 = 0xff6b6bff;
 
@@ -46,7 +46,7 @@ where
     C: IntoReactive<SharedString> + 'static,
 {
     text(content)
-        .font_family(CONSOLAS.family)
+        .font_family("Segoe UI")
         .text_color(style_color(color))
         .text_size(move || px(size * scale_of(ctx)))
 }
@@ -88,12 +88,14 @@ where
         .flex_row()
         .items_center()
         .justify_center()
-        .px(move || px(10.0 * scale_of(ctx)))
-        .h(move || px(28.0 * scale_of(ctx)))
-        .rounded(move || px(3.0 * scale_of(ctx)))
+        .px(move || px(7.0 * scale_of(ctx)))
+        .h(move || px(30.0 * scale_of(ctx)))
+        .rounded(move || px(7.0 * scale_of(ctx)))
+        .border(px(1.0))
+        .border_color(style_color(CONTROL_HOT))
         .bg(style_color(BUTTON))
-        .hover(|s| s.bg(style_color(BUTTON_HOT)))
-        .active(|s| s.bg(style_color(BUTTON_HOT)))
+        .hover(|s| s.bg(style_color(BUTTON_HOT)).border_color(style_color(ACCENT)))
+        .active(|s| s.bg(style_color(SELECTED)))
         .on_press(on_press)
         .child(txt(ctx, label, TEXT, 13.0));
     if let Some(width) = width {
@@ -144,13 +146,15 @@ fn input_el(
         .value(move || buf.get())
         .placeholder(placeholder)
         .placeholder_color(hsla(TEXT_DIM))
-        .font_family(CONSOLAS.family)
+        .font_family("Segoe UI")
         .text_color(style_color(TEXT))
         .text_size(move || px(13.0 * scale_of(ctx)))
-        .h(move || px(24.0 * scale_of(ctx)))
-        .px(move || px(6.0 * scale_of(ctx)))
-        .rounded(move || px(3.0 * scale_of(ctx)))
-        .bg(style_color(ROW))
+        .h(move || px(28.0 * scale_of(ctx)))
+        .px(move || px(8.0 * scale_of(ctx)))
+        .rounded(move || px(6.0 * scale_of(ctx)))
+        .border(px(1.0))
+        .border_color(style_color(CONTROL_HOT))
+        .bg(style_color(SIDEBAR))
         .caret_color(hsla(ACCENT))
         .selection_color(hsla(0x58a6ff66))
         .on_change(move |text: &str| buf.set(text.to_string()))
@@ -313,17 +317,18 @@ fn slider_row(
                 .min(min as f64)
                 .max(max as f64)
                 .step(step as f64)
-                .track_style(|s| s.w_full().h(px(20.0)).justify_center())
-                .indicator_style(|s| {
-                    s.h(px(6.0))
-                        .rounded(px(3.0))
-                        .bg(style_color(CONTROL))
+                .track_style(move |s| s.w_full().h(px(24.0 * scale_of(ctx))).justify_center())
+                .indicator_style(move |s| {
+                    s.h(px(4.0 * scale_of(ctx))).rounded(px(8.0)).bg(style_color(CONTROL_HOT))
                 })
-                .range_style(|s| s.h_full().rounded(px(3.0)).bg(style_color(ACCENT)))
-                .thumb_style(|s| {
-                    s.size(px(12.0))
-                        .rounded(px(6.0))
-                        .bg(style_color(TEXT))
+                .range_style(|s| s.h_full().rounded(px(8.0)).bg(style_color(ACCENT)))
+                .thumb_style(move |s| {
+                    let scale = scale_of(ctx);
+                    s.size(px(15.0 * scale))
+                        .rounded(px(8.0 * scale))
+                        .border(px(3.0 * scale))
+                        .border_color(style_color(TEXT))
+                        .bg(style_color(0x4386ebff))
                 })
                 .on_change(on_change),
         )
@@ -348,29 +353,26 @@ fn toggle_row(
         .items_center()
         .w_full()
         .gap(move || px(8.0 * scale_of(ctx)))
-        .h(move || px(24.0 * scale_of(ctx)))
+        .h(move || px(32.0 * scale_of(ctx)))
+        .px(move || px(4.0 * scale_of(ctx)))
+        .rounded(move || px(6.0 * scale_of(ctx)))
+        .hover(|s| s.bg(style_color(ROW)))
         .on_press(move || {
             ctx.edit(|model| set(&mut model.config));
             ctx.config_changed();
         })
-        .child(
-            view()
-                .size(move || px(16.0 * scale_of(ctx)))
-                .flex_shrink(0.0)
-                .p(move || px(3.0 * scale_of(ctx)))
-                .rounded(move || px(2.0 * scale_of(ctx)))
-                .bg(style_color(CONTROL))
-                .border(px(1.0))
-                .border_color(style_color(CONTROL_HOT))
-                .child(view().flex_1().bg(move || {
-                    if checked() {
-                        AdaptiveColor::from(overlay::hex_rgba(ACCENT))
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })),
-        )
-        .child(txt(ctx, label, TEXT, 13.0))
+        .child(txt(ctx, label, TEXT, 13.0).flex_1())
+        .child(view()
+            .w(move || px(36.0 * scale_of(ctx)))
+            .h(move || px(20.0 * scale_of(ctx)))
+            .rounded(move || px(10.0 * scale_of(ctx)))
+            .bg(move || style_color(if checked() { ACCENT } else { CONTROL_HOT }))
+            .child(view().absolute()
+                .top(move || px(3.0 * scale_of(ctx)))
+                .left(move || px(if checked() { 19.0 } else { 3.0 } * scale_of(ctx)))
+                .size(move || px(14.0 * scale_of(ctx)))
+                .rounded(move || px(7.0 * scale_of(ctx)))
+                .bg(move || style_color(if checked() { BG } else { TEXT }))))
         .into_element()
 }
 
@@ -995,19 +997,22 @@ fn modal_frame(
         .flex_col()
         .items_center()
         .justify_center()
-        .bg(style_color(0x00000099))
+        .bg(style_color(0x050811b8))
         .child(
             view()
                 .w(move || px(520.0 * scale_of(ctx)))
                 .flex_col()
-                .gap_y(move || px(10.0 * scale_of(ctx)))
-                .p(move || px(16.0 * scale_of(ctx)))
-                .rounded(move || px(5.0 * scale_of(ctx)))
+                .gap_y(move || px(16.0 * scale_of(ctx)))
+                .p(move || px(20.0 * scale_of(ctx)))
+                .rounded(move || px(14.0 * scale_of(ctx)))
                 .bg(style_color(PANEL))
                 .border(px(1.0))
-                .border_color(style_color(ACCENT))
-                .child(txt(ctx, title, TEXT, 15.0))
+                .border_color(style_color(CONTROL_HOT))
+                .child(view().flex_row().items_center().gap(px(10.0))
+                    .child(icon(ctx, page_icon(SettingsPage::Presets), 21.0, || ACCENT))
+                    .child(txt(ctx, title, TEXT, 17.0)))
                 .child(content)
+                .child(view().w_full().h(px(1.0)).bg(style_color(CONTROL)))
                 .child(buttons),
         )
         .into_element()
@@ -2248,10 +2253,56 @@ fn appearance_section(ctx: Ctx) -> AnyElement {
         .gap_y(move || px(4.0 * scale_of(ctx)))
         .child(tab_row)
         .child(info_row)
+        .child(picker_panel(ctx))
         .child(color_hex_row(ctx))
         .children(channels)
         .child(recent_colors_row(ctx));
     section(ctx, t_str(ctx, |t| t.section_appearance), body)
+}
+
+fn picker_panel(ctx: Ctx) -> AnyElement {
+    let edited = signal(false);
+    color_picker()
+        .flex_col().w_full().gap_y(move || px(12.0 * scale_of(ctx)))
+        .py(move || px(10.0 * scale_of(ctx)))
+        .value(move || {
+            let color = ctx.model(|m| color_of(&m.config, m.color_tab));
+            Some(Hsla::from(overlay::rgba_of(ConfigColor { a: 255, ..color })))
+        })
+        .on_change(move |event: &ColorPickerEvent| {
+            let ColorPickerEvent::Change(value, _) = event else { return };
+            let rgb = Rgba::from(*value);
+            let byte = |v: f32| (v * 255.0).round() as u8;
+            // Hue changes on black or gray belong to the picker until RGB changes.
+            let changed = ctx.edit(|m| {
+                let old = color_of(&m.config, m.color_tab);
+                let next = ConfigColor {
+                    r: byte(rgb.r), g: byte(rgb.g), b: byte(rgb.b), a: old.a,
+                };
+                if next == old { return false; }
+                set_color(&mut m.config, m.color_tab, next);
+                true
+            });
+            if changed {
+                edited.set(true);
+                ctx.config_changed();
+            }
+        })
+        .on_change_end(move |_: &ColorPickerEvent| {
+            if edited.get_untracked() {
+                edited.set(false);
+                remember_current_color(ctx);
+            }
+        })
+        .child(color_area().w_full().h(move || px(126.0 * scale_of(ctx)))
+            .panel_style(|s| s.rounded(px(7.0)))
+            .thumb_style(|s| s.size(px(16.0)).rounded(px(8.0)).border(px(2.0)).border_color(style_color(TEXT)))
+            .fill_thumb(true))
+        .child(color_slider().w_full()
+            .track_style(|s| s.w_full().h(px(14.0)).rounded(px(7.0)))
+            .thumb_style(|s| s.size(px(18.0)).rounded(px(9.0)).border(px(2.0)).border_color(style_color(TEXT)))
+            .fill_thumb(true))
+        .into_element()
 }
 
 fn format_color_hex(color: ConfigColor) -> String {
@@ -2453,17 +2504,18 @@ fn channel_row(ctx: Ctx, index: usize) -> AnyElement {
                 .min(0.0)
                 .max(255.0)
                 .step(1.0)
-                .track_style(|s| s.w_full().h(px(20.0)).justify_center())
-                .indicator_style(|s| {
-                    s.h(px(6.0))
-                        .rounded(px(3.0))
-                        .bg(style_color(CONTROL))
+                .track_style(move |s| s.w_full().h(px(24.0 * scale_of(ctx))).justify_center())
+                .indicator_style(move |s| {
+                    s.h(px(4.0 * scale_of(ctx))).rounded(px(8.0)).bg(style_color(CONTROL_HOT))
                 })
-                .range_style(|s| s.h_full().rounded(px(3.0)).bg(style_color(ACCENT)))
-                .thumb_style(|s| {
-                    s.size(px(12.0))
-                        .rounded(px(6.0))
-                        .bg(style_color(TEXT))
+                .range_style(|s| s.h_full().rounded(px(8.0)).bg(style_color(ACCENT)))
+                .thumb_style(move |s| {
+                    let scale = scale_of(ctx);
+                    s.size(px(15.0 * scale))
+                        .rounded(px(8.0 * scale))
+                        .border(px(3.0 * scale))
+                        .border_color(style_color(TEXT))
+                        .bg(style_color(0x4386ebff))
                 })
                 .on_change(on_change)
                 .on_change_end(move |_next: &SliderValue| remember_current_color(ctx)),
@@ -3019,6 +3071,36 @@ fn image_manager_list(ctx: Ctx) -> AnyElement {
     })
 }
 
+fn dropdown_trigger(
+    ctx: Ctx,
+    label: impl IntoReactive<SharedString> + 'static,
+    open: fn(&Model) -> bool,
+    toggle: impl Fn(&mut Model) + 'static,
+) -> AnyElement {
+    view().flex_row().items_center()
+        .w(move || px(208.0 * scale_of(ctx)))
+        .h(move || px(32.0 * scale_of(ctx)))
+        .px(move || px(10.0 * scale_of(ctx)))
+        .bg(style_color(BG)).rounded(move || px(7.0 * scale_of(ctx)))
+        .border(px(1.0))
+        .border_color(move || style_color(if ctx.model(open) { ACCENT } else { CONTROL_HOT }))
+        .hover(|s| s.bg(style_color(CONTROL)))
+        .on_press(move || {
+            ctx.edit(&toggle);
+            ctx.bump();
+        })
+        .child(txt(ctx, label, TEXT, 13.0).flex_1().truncate())
+        .child(dynamic(move || {
+            let arrow: Icon = if ctx.model(open) {
+                &[&[(5, 15), (12, 8), (19, 15)]]
+            } else {
+                &[&[(5, 9), (12, 16), (19, 9)]]
+            };
+            icon(ctx, arrow, 15.0, || ACCENT)
+        }))
+        .into_element()
+}
+
 fn background_section(ctx: Ctx) -> AnyElement {
     let mode_label = move || {
         ctx.touch();
@@ -3100,18 +3182,8 @@ fn background_section(ctx: Ctx) -> AnyElement {
                         .w(move || px(136.0 * scale_of(ctx)))
                         .flex_shrink(0.0),
                 )
-                .child(button_el(
-                    ctx,
-                    mode_label,
-                    None,
-                    move || {
-                        ctx.edit(|model| {
-                            model.background_mode_menu_open =
-                                !model.background_mode_menu_open;
-                        });
-                        ctx.bump();
-                    },
-                )),
+                .child(dropdown_trigger(ctx, mode_label, |m| m.background_mode_menu_open,
+                    |m| m.background_mode_menu_open = !m.background_mode_menu_open)),
         ))
         .child(when(
             move || {
@@ -3249,18 +3321,54 @@ fn page_label(text: &'static lang::Text, page: SettingsPage) -> &'static str {
     }
 }
 
+// Stroked paths in a common 24-unit view box, independent of system fonts.
+type Icon = &'static [&'static [(u8, u8)]];
+
+fn page_icon(page: SettingsPage) -> Icon {
+    match page {
+        SettingsPage::Layout => &[&[(3, 3), (21, 3), (21, 21), (3, 21), (3, 3)], &[(3, 9), (21, 9)], &[(10, 9), (10, 21)]],
+        SettingsPage::Keys => &[&[(2, 5), (22, 5), (22, 19), (2, 19), (2, 5)], &[(5, 9), (7, 9)], &[(9, 9), (11, 9)], &[(13, 9), (15, 9)], &[(17, 9), (19, 9)], &[(5, 12), (7, 12)], &[(9, 12), (11, 12)], &[(13, 12), (15, 12)], &[(17, 12), (19, 12)], &[(7, 15), (17, 15)]],
+        SettingsPage::Appearance => &[&[(12, 2), (21, 11), (21, 16), (17, 21), (7, 21), (3, 16), (3, 11), (12, 2)], &[(7, 14), (9, 17), (13, 17)]],
+        SettingsPage::Background => &[&[(3, 3), (21, 3), (21, 21), (3, 21), (3, 3)], &[(3, 17), (9, 11), (14, 16), (17, 13), (21, 17)], &[(15, 7), (17, 7), (17, 9), (15, 9), (15, 7)]],
+        SettingsPage::Animation => &[&[(13, 2), (4, 14), (11, 14), (10, 22), (20, 9), (13, 9), (13, 2)]],
+        SettingsPage::Window => &[&[(2, 4), (22, 4), (22, 17), (2, 17), (2, 4)], &[(12, 17), (12, 21)], &[(7, 21), (17, 21)]],
+        SettingsPage::Statistics => &[&[(3, 3), (3, 21), (22, 21)], &[(8, 17), (8, 10)], &[(13, 17), (13, 4)], &[(18, 17), (18, 8)]],
+        SettingsPage::Presets => &[&[(2, 5), (10, 5), (13, 8), (22, 8), (22, 20), (2, 20), (2, 5)], &[(2, 11), (22, 11)]],
+        SettingsPage::Hotkeys => &[&[(8, 8), (5, 8), (3, 6), (3, 4), (5, 2), (7, 2), (9, 4), (9, 20), (7, 22), (5, 22), (3, 20), (3, 18), (5, 16), (19, 16), (21, 18), (21, 20), (19, 22), (17, 22), (15, 20), (15, 4), (17, 2), (19, 2), (21, 4), (21, 6), (19, 8), (8, 8)]],
+        SettingsPage::Interface => &[&[(2, 7), (6, 7)], &[(11, 7), (22, 7)], &[(6, 4), (11, 4), (11, 10), (6, 10), (6, 4)], &[(2, 17), (13, 17)], &[(18, 17), (22, 17)], &[(13, 14), (18, 14), (18, 20), (13, 20), (13, 14)]],
+    }
+}
+
+fn icon(ctx: Ctx, paths: Icon, size: f32, tint: impl Fn() -> u32 + 'static) -> AnyElement {
+    let extent = move || px(size * scale_of(ctx));
+    canvas(move || {
+        let scale = size * scale_of(ctx) / 24.0;
+        let mut p = Painter::new().scale(scale, scale)
+            .stroke_color(overlay::hex_rgba(tint())).line_width(1.9).begin_path();
+        for path in paths {
+            if let Some((&(x, y), rest)) = path.split_first() {
+                p = p.move_to(x as f32, y as f32);
+                for &(x, y) in rest {
+                    p = p.line_to(x as f32, y as f32);
+                }
+            }
+        }
+        p.stroke()
+    }).w(extent).h(extent).flex_shrink(0.0).into_element()
+}
+
 fn nav_button(ctx: Ctx, page: SettingsPage) -> AnyElement {
     let selected = move || ctx.page.get() == page;
     view()
         .flex_row()
         .items_center()
         .w_full()
-        .h(move || px(34.0 * scale_of(ctx)))
-        .px(move || px(10.0 * scale_of(ctx)))
-        .rounded(move || px(6.0 * scale_of(ctx)))
+        .h(move || px(38.0 * scale_of(ctx)))
+        .px(move || px(9.0 * scale_of(ctx)))
+        .rounded(move || px(9.0 * scale_of(ctx)))
         .bg(move || {
             if selected() {
-                style_color(0x254262ff)
+                style_color(0x253c60ff)
             } else {
                 style_color(SIDEBAR)
             }
@@ -3269,7 +3377,8 @@ fn nav_button(ctx: Ctx, page: SettingsPage) -> AnyElement {
         .on_press(move || {
             ctx.page.set(page);
             let closed_menu = ctx.edit(|model| {
-                let was_open = model.preset_menu_open;
+                let was_open = model.preset_menu_open || model.background_mode_menu_open;
+                model.background_mode_menu_open = false;
                 model.preset_menu_open = false;
                 was_open
             });
@@ -3277,11 +3386,7 @@ fn nav_button(ctx: Ctx, page: SettingsPage) -> AnyElement {
                 ctx.bump();
             }
         })
-        .child(view()
-            .w(px(3.0))
-            .h(move || px(16.0 * scale_of(ctx)))
-            .rounded(px(2.0))
-            .bg(move || style_color(if selected() { ACCENT } else { 0x00000000 })))
+        .child(icon(ctx, page_icon(page), 18.0, move || if selected() { ACCENT } else { TEXT_DIM }))
         .gap(move || px(8.0 * scale_of(ctx)))
         .child(txt(
             ctx,
@@ -3336,6 +3441,8 @@ fn preview_column(ctx: Ctx) -> AnyElement {
         .p(move || px(12.0 * scale_of(ctx)))
         .bg(style_color(SIDEBAR))
         .child(view().flex_row().items_center().w_full()
+            .gap(move || px(6.0 * scale_of(ctx)))
+            .child(icon(ctx, page_icon(SettingsPage::Window), 16.0, || ACCENT))
             .child(t_lang(ctx, |t| t.live_preview, TEXT, 14.0))
             .child(view().flex_1())
             .child(txt(ctx, move || ctx.model(|m| {
@@ -3347,10 +3454,25 @@ fn preview_column(ctx: Ctx) -> AnyElement {
             .border(px(1.0))
             .border_color(style_color(CONTROL))
             .child(preview_area(ctx)))
-        .child(button_el(ctx, move || {
-            let text = ctx.text();
-            ctx.model(|m| if m.preview_test.active { text.preview_test_stop } else { text.preview_test }).to_owned()
-        }, None, move || toggle_preview_test(ctx)))
+        .child(view().flex_row().items_center().justify_center()
+            .gap(move || px(7.0 * scale_of(ctx)))
+            .h(move || px(34.0 * scale_of(ctx)))
+            .rounded(move || px(8.0 * scale_of(ctx)))
+            .bg(style_color(0x253c60ff))
+            .hover(|s| s.bg(style_color(SELECTED)))
+            .active(|s| s.bg(style_color(CONTROL)))
+            .on_press(move || toggle_preview_test(ctx))
+            .child(dynamic(move || {
+                if ctx.model(|m| m.preview_test.active) {
+                    icon(ctx, &[&[(5, 5), (19, 5), (19, 19), (5, 19), (5, 5)]], 16.0, || ACCENT)
+                } else {
+                    icon(ctx, &[&[(6, 3), (20, 12), (6, 21), (6, 3)]], 16.0, || ACCENT)
+                }
+            }))
+            .child(txt(ctx, move || {
+                let text = ctx.text();
+                ctx.model(|m| if m.preview_test.active { text.preview_test_stop } else { text.preview_test }).to_owned()
+            }, TEXT, 13.0)))
         .child(t_lang(ctx, |t| t.preview_test_hint, TEXT_DIM, 12.0))
         .child(txt(ctx, move || status_text(ctx), ACCENT, 12.0)
             .w_full().h(move || px(38.0 * scale_of(ctx))))
@@ -3393,11 +3515,11 @@ fn preset_dropdown(ctx: Ctx) -> AnyElement {
         .flex_col()
         .gap(move || px(2.0 * scale_of(ctx)))
         .p(move || px(5.0 * scale_of(ctx)))
-        .rounded(move || px(4.0 * scale_of(ctx)))
+        .rounded(move || px(9.0 * scale_of(ctx)))
         .bg(style_color(PANEL))
         .border(px(1.0))
-        .border_color(style_color(ACCENT))
-        .child(preset_menu(ctx))
+        .border_color(style_color(CONTROL_HOT))
+        .child(scroll().max_h(move || px(280.0 * scale_of(ctx))).child(preset_menu(ctx)))
         .into_element()
 }
 
@@ -3422,23 +3544,12 @@ fn header(ctx: Ctx) -> AnyElement {
         .gap(move || px(6.0 * scale_of(ctx)))
         .bg(style_color(PANEL))
         .flex_shrink(0.0)
-        .child(txt(ctx, "KeyOverlay", TEXT, 17.0).w(move || px(130.0 * scale_of(ctx))))
-        .child(view().flex_row().items_center()
-            .w(move || px(208.0 * scale_of(ctx)))
-            .h(move || px(30.0 * scale_of(ctx)))
-            .px(move || px(10.0 * scale_of(ctx)))
-            .bg(style_color(BG)).rounded(px(5.0))
-            .border(px(1.0)).border_color(style_color(CONTROL_HOT))
-            .hover(|s| s.bg(style_color(CONTROL)))
-            .on_press(move || {
-                ctx.edit(|model| {
-                    model.preset_menu_open = !model.preset_menu_open;
-                    model.new_preset_open = false;
-                });
-                ctx.bump();
-            })
-            .child(txt(ctx, preset_label, TEXT, 13.0).flex_1().truncate())
-            .child(txt(ctx, "▾", TEXT_DIM, 14.0)))
+        .child(icon(ctx, page_icon(SettingsPage::Keys), 24.0, || ACCENT))
+        .child(txt(ctx, "KeyOverlay", TEXT, 18.0).w(move || px(100.0 * scale_of(ctx))))
+        .child(dropdown_trigger(ctx, preset_label, |m| m.preset_menu_open, |m| {
+            m.preset_menu_open = !m.preset_menu_open;
+            m.new_preset_open = false;
+        }))
         .child(
             txt(
                 ctx,
@@ -3461,7 +3572,9 @@ fn header(ctx: Ctx) -> AnyElement {
         .child(view().flex_row().items_center().justify_center()
             .w(move || px(74.0 * scale_of(ctx)))
             .h(move || px(30.0 * scale_of(ctx)))
-            .rounded(px(5.0)).bg(style_color(0x2267b5ff))
+            .gap(move || px(5.0 * scale_of(ctx)))
+            .rounded(move || px(7.0 * scale_of(ctx))).bg(style_color(0x3266d4ff))
+            .child(icon(ctx, &[&[(3, 3), (16, 3), (21, 8), (21, 21), (3, 21), (3, 3)], &[(8, 3), (8, 9), (15, 9), (15, 3)], &[(8, 21), (8, 14), (16, 14), (16, 21)]], 15.0, || TEXT))
             .hover(|s| s.bg(style_color(0x3079ccff)))
             .on_press(move || save_preset(ctx))
             .child(t_lang(ctx, |t| t.save, 0xffffffff, 13.0)))
@@ -3502,7 +3615,7 @@ pub fn settings_content(ctx: Ctx) -> AnyElement {
         .w_full()
         .bg(style_color(BG))
         .text_color(style_color(TEXT))
-        .font_family(CONSOLAS.family)
+        .font_family("Segoe UI")
         .child(header(ctx))
         .child(
             view()
@@ -3600,6 +3713,9 @@ pub fn settings_content(ctx: Ctx) -> AnyElement {
                 ctx.bump();
             } else if menu_open {
                 ctx.edit(|model| model.preset_menu_open = false);
+                ctx.bump();
+            } else if ctx.model_now(|m| m.background_mode_menu_open) {
+                ctx.edit(|m| m.background_mode_menu_open = false);
                 ctx.bump();
             } else {
                 ctx.request_close_settings();
