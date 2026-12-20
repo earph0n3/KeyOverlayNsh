@@ -173,6 +173,7 @@ fn snap(value: f32, min: f32, max: f32, step: f32) -> f32 {
 /// resets when the model changes elsewhere (preset reload, slider).
 fn numeric_field(
     ctx: Ctx,
+    pending: Option<Signal<Option<f32>>>,
     width: f32,
     get: fn(&Config) -> f32,
     set: fn(&mut Config, f32),
@@ -185,8 +186,9 @@ fn numeric_field(
     let buf = signal(initial);
     effect(move || {
         ctx.touch();
-        let value = ctx.model_now(|model| format(get(&model.config)));
-        buf.set(value);
+        let value = pending.and_then(|p| p.get())
+            .unwrap_or_else(|| ctx.model_now(|model| get(&model.config)));
+        buf.set(format(value));
     });
 
     let commit = move |raw: &str| {
@@ -280,9 +282,24 @@ fn slider_row(
     max: f32,
     step: f32,
 ) -> AnyElement {
+    slider_control(ctx, label, get, set, format, min, max, step, None)
+}
+
+fn slider_control(
+    ctx: Ctx,
+    label: impl IntoReactive<SharedString> + 'static,
+    get: fn(&Config) -> f32,
+    set: fn(&mut Config, f32),
+    format: fn(f32) -> String,
+    min: f32,
+    max: f32,
+    step: f32,
+    pending: Option<Signal<Option<f32>>>,
+) -> AnyElement {
     let value = move || {
         ctx.touch();
-        ctx.model_now(|model| get(&model.config) as f64)
+        pending.and_then(|p| p.get())
+            .unwrap_or_else(|| ctx.model_now(|model| get(&model.config))) as f64
     };
     let on_change = move |next: &SliderValue| {
         let value = snap(next.start() as f32, min, max, step);
@@ -330,10 +347,22 @@ fn slider_row(
                         .border_color(style_color(TEXT))
                         .bg(style_color(0x4386ebff))
                 })
-                .on_change(on_change),
+                .on_change(move |next: &SliderValue| {
+                    if let Some(p) = pending {
+                        p.set(Some(snap(next.start() as f32, min, max, step)));
+                    } else {
+                        on_change(next);
+                    }
+                })
+                .on_change_end(move |next: &SliderValue| {
+                    if let Some(p) = pending {
+                        p.set(None);
+                        on_change(next);
+                    }
+                }),
         )
         .child(numeric_field(
-            ctx, 62.0, get, set, format, min, max, step,
+            ctx, pending, 62.0, get, set, format, min, max, step,
         ))
         .into_element()
 }
@@ -1236,7 +1265,7 @@ fn interface_section(ctx: Ctx) -> AnyElement {
         .flex_col()
         .w_full()
         .gap_y(move || px(4.0 * scale_of(ctx)))
-        .child(slider_row(
+        .child(slider_control(
             ctx,
             t_str(ctx, |t| t.ui_scale),
             |c| c.ui_scale,
@@ -1245,6 +1274,7 @@ fn interface_section(ctx: Ctx) -> AnyElement {
             0.5,
             4.0,
             0.01,
+            Some(signal(None)),
         ))
         .child(row(
             ctx,

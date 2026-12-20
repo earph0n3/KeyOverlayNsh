@@ -242,6 +242,17 @@ impl Model {
         Ok(model)
     }
 
+    /// Raw mouse input is only needed for mouse-bound keys or while the
+    /// settings window captures a binding; otherwise its movement flood
+    /// costs CPU while a game is running.
+    fn sync_raw_input(&self) {
+        input::set_mouse_needed(
+            self.inputs.iter().any(|input| matches!(input, keys::Input::Mouse(_)))
+                || self.capture.is_some()
+                || self.hotkey_capture.is_some(),
+        );
+    }
+
     /// Restores per-key counters and total presses from saved state when the
     /// preset keeps cumulative counters; otherwise resets them for this run.
     fn positions(&self) -> statefile::Positions {
@@ -381,6 +392,7 @@ impl Model {
 
         let count = inputs.len();
         self.inputs = inputs;
+        self.sync_raw_input();
         self.labels = labels;
         self.squares = squares;
         self.slots.resize_with(count, KeySlot::new);
@@ -1120,6 +1132,7 @@ fn tick(ctx: Ctx, dt: f32) {
             }
         }
 
+        model.sync_raw_input();
         let raw = input::raw_active();
         for index in 0..model.inputs.len() {
             let input = model.inputs[index];
@@ -1207,22 +1220,117 @@ fn tick(ctx: Ctx, dt: f32) {
     ctx.frame.update(|value| *value = value.wrapping_add(1));
 }
 
+/// Caps the tick rate to `max_fps` while following the display's frames.
+///
+/// A frame-driven limiter must tolerate jitter without skipping an extra
+/// display frame: `next_due` advances by whole periods and is anchored to
+/// the compositor's frame timestamps, not to `Instant::now()` after handling.
+#[derive(Default)]
+struct FramePacer {
+    period: Duration,
+    next_due: Option<Instant>,
+}
+
+impl FramePacer {
+    fn should_tick(&mut self, at: Instant, period: Duration) -> bool {
+        if period != self.period {
+            self.period = period;
+            self.next_due = None;
+        }
+        if period.is_zero() {
+            return true;
+        }
+        let tolerance = (period / 4).min(Duration::from_millis(1));
+        match self.next_due {
+            None => {
+                self.next_due = Some(at + period);
+                true
+            }
+            Some(due) if at + tolerance < due => false,
+            Some(due) => {
+                let next = due + period;
+                self.next_due = Some(if next <= at { at + period } else { next });
+                true
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod frame_pacer_tests {
+    use super::FramePacer;
+    use std::time::{Duration, Instant};
+
+    fn run(frame_us: u64, seconds: u64) -> (usize, Duration) {
+        let start = Instant::now();
+        let step = Duration::from_micros(frame_us);
+        let period = Duration::from_secs_f64(1.0 / 60.0);
+        let mut pacer = FramePacer::default();
+        let mut ticks = 0;
+        let mut last_tick = None;
+        let mut max_gap = Duration::ZERO;
+        let frames = seconds * 1_000_000 / frame_us;
+        for index in 0..=frames {
+            let at = start + step * index as u32;
+            if pacer.should_tick(at, period) {
+                ticks += 1;
+                if let Some(previous) = last_tick {
+                    max_gap = max_gap.max(at.saturating_duration_since(previous));
+                }
+                last_tick = Some(at);
+            }
+        }
+        (ticks, max_gap)
+    }
+
+    #[test]
+    fn half_rate_on_120hz_ticks_once_per_two_frames() {
+        let (ticks, max_gap) = run(8_333, 2);
+        assert!((118..=122).contains(&ticks), "ticks={ticks}");
+        assert!(max_gap <= Duration::from_millis(20), "gap={max_gap:?}");
+    }
+
+    #[test]
+    fn slower_or_irregular_compositor_does_not_halve_the_rate() {
+        for frame_us in [14_286, 13_333, 11_111, 10_000] {
+            let (ticks, max_gap) = run(frame_us, 2);
+            assert!(
+                (115..=125).contains(&ticks),
+                "frame={frame_us}us ticks={ticks} gap={max_gap:?}"
+            );
+            assert!(max_gap <= Duration::from_millis(35), "frame={frame_us}us gap={max_gap:?}");
+        }
+    }
+
+    #[test]
+    fn uncapped_ticks_each_frame_and_stalled_frames_do_not_burst() {
+        let start = Instant::now();
+        let period = Duration::from_secs_f64(1.0 / 60.0);
+        let mut pacer = FramePacer::default();
+        assert!(pacer.should_tick(start, Duration::ZERO));
+        assert!(pacer.should_tick(start + Duration::from_millis(1), Duration::ZERO));
+
+        let mut burst = FramePacer::default();
+        assert!(burst.should_tick(start, period));
+        assert!(burst.should_tick(start + Duration::from_secs(1), period));
+        assert!(!burst.should_tick(start + Duration::from_secs(1) + Duration::from_millis(8), period));
+    }
+}
+
 fn start_tick_loop(ctx: Ctx) {
     spawn(async move {
-        let mut last = Instant::now();
-        let mut next_due = last;
+        let mut pacer = FramePacer::default();
+        let mut last: Option<Instant> = None;
         loop {
-            let _ = next_frame().await;
-            let now = Instant::now();
+            let at = next_frame().await;
             let period = ctx.model_now(|model| model.period);
-            if !period.is_zero() && now + Duration::from_millis(2) < next_due {
+            if !pacer.should_tick(at, period) {
                 continue;
             }
-            if !period.is_zero() {
-                next_due = now + period;
-            }
-            let dt = now.duration_since(last).as_secs_f32();
-            last = now;
+            let dt = last.map_or(0.0, |last| {
+                at.saturating_duration_since(last).as_secs_f32()
+            });
+            last = Some(at);
             tick(ctx, dt);
         }
     });

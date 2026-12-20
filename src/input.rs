@@ -8,14 +8,14 @@
 //! original `GetAsyncKeyState` polling stays as a fallback.
 
 use std::mem::size_of;
-use std::sync::Once;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, Once};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::{
-    GetRawInputData, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT,
-    RIM_TYPEKEYBOARD, RIM_TYPEMOUSE, RegisterRawInputDevices,
+    GetRawInputData, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RIDEV_REMOVE,
+    RID_INPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE, RegisterRawInputDevices,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
@@ -36,6 +36,9 @@ static DOWN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// Key-down transitions since the last frame took them.
 static PRESSES: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
 static RAW_ACTIVE: AtomicBool = AtomicBool::new(false);
+static MOUSE_NEEDED: AtomicBool = AtomicBool::new(false);
+static RAW_HWND: AtomicIsize = AtomicIsize::new(0);
+static RAW_DEVICES: Mutex<()> = Mutex::new(());
 static START: Once = Once::new();
 
 fn ensure_raw_input() {
@@ -48,6 +51,63 @@ fn ensure_raw_input() {
 
 pub fn raw_active() -> bool {
     RAW_ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Registers or drops the global mouse listener. Mouse movement arrives
+/// at the polling rate of the device; keeping it registered when only
+/// keyboard keys are watched wastes messages during gameplay.
+pub fn set_mouse_needed(needed: bool) {
+    if MOUSE_NEEDED.swap(needed, Ordering::AcqRel) == needed {
+        return;
+    }
+    if !needed {
+        clear_mouse_state();
+    }
+    let hwnd = RAW_HWND.load(Ordering::Acquire) as HWND;
+    if hwnd.is_null() || !RAW_ACTIVE.load(Ordering::Acquire) {
+        return;
+    }
+    let _guard = RAW_DEVICES.lock().unwrap_or_else(|error| error.into_inner());
+    set_mouse_registration(hwnd, needed);
+}
+
+fn set_mouse_registration(hwnd: HWND, enabled: bool) {
+    let device = if enabled {
+        RAWINPUTDEVICE {
+            usUsagePage: 0x01,
+            usUsage: 0x02,
+            dwFlags: RIDEV_INPUTSINK,
+            hwndTarget: hwnd,
+        }
+    } else {
+        RAWINPUTDEVICE {
+            usUsagePage: 0x01,
+            usUsage: 0x02,
+            dwFlags: RIDEV_REMOVE,
+            hwndTarget: std::ptr::null_mut(),
+        }
+    };
+    let ok = unsafe {
+        RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32)
+    };
+    if ok == 0 {
+        log::warn!("Raw Input: could not update the mouse registration");
+    }
+}
+
+fn clear_mouse_state() {
+    for vkey in [
+        VK_LBUTTON as u32,
+        VK_RBUTTON as u32,
+        VK_MBUTTON as u32,
+        VK_XBUTTON1 as u32,
+        VK_XBUTTON2 as u32,
+    ] {
+        let word = &DOWN[(vkey / 64) as usize];
+        let bit = 1u64 << (vkey % 64);
+        word.fetch_and(!bit, Ordering::Relaxed);
+        PRESSES[vkey as usize].store(0, Ordering::Relaxed);
+    }
 }
 
 fn raw_bit(vkey: u32) -> bool {
@@ -131,30 +191,28 @@ fn raw_input_thread() {
             log::warn!("Raw Input: could not create the message window");
             return;
         }
-        let devices = [
-            RAWINPUTDEVICE {
-                usUsagePage: 0x01,
-                usUsage: 0x06,
-                dwFlags: RIDEV_INPUTSINK,
-                hwndTarget: hwnd,
-            },
-            RAWINPUTDEVICE {
-                usUsagePage: 0x01,
-                usUsage: 0x02,
-                dwFlags: RIDEV_INPUTSINK,
-                hwndTarget: hwnd,
-            },
-        ];
+        let keyboard = RAWINPUTDEVICE {
+            usUsagePage: 0x01,
+            usUsage: 0x06,
+            dwFlags: RIDEV_INPUTSINK,
+            hwndTarget: hwnd,
+        };
+        let guard = RAW_DEVICES.lock().unwrap_or_else(|error| error.into_inner());
         if RegisterRawInputDevices(
-            devices.as_ptr(),
-            devices.len() as u32,
+            &keyboard,
+            1,
             size_of::<RAWINPUTDEVICE>() as u32,
         ) == 0
         {
             log::warn!("Raw Input: registration failed; using polling");
             return;
         }
+        RAW_HWND.store(hwnd as isize, Ordering::Release);
         RAW_ACTIVE.store(true, Ordering::Release);
+        if MOUSE_NEEDED.load(Ordering::Acquire) {
+            set_mouse_registration(hwnd, true);
+        }
+        drop(guard);
 
         let mut message: MSG = std::mem::zeroed();
         while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
