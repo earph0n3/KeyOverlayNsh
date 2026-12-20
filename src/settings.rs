@@ -21,12 +21,14 @@ use crate::{
     hotkey_action_label,
 };
 
-const BG: u32 = 0x181a20ff;
+const BG: u32 = 0x161920ff;
+const SIDEBAR: u32 = 0x1c2029ff;
 const PANEL: u32 = 0x22252dff;
 const ROW: u32 = 0x2b2f39ff;
 const CONTROL: u32 = 0x373c48ff;
 const CONTROL_HOT: u32 = 0x484f5eff;
 const ACCENT: u32 = 0x58a6ffff;
+const SELECTED: u32 = 0x285b91ff;
 const BUTTON: u32 = 0x3e4452ff;
 const BUTTON_HOT: u32 = 0x50586aff;
 const TEXT: u32 = 0xe9ecf2ff;
@@ -118,7 +120,7 @@ where
         .rounded(move || px(2.0 * scale_of(ctx)))
         .bg(move || {
             if selected() {
-                style_color(ACCENT)
+                style_color(SELECTED)
             } else {
                 style_color(ROW)
             }
@@ -306,7 +308,7 @@ fn slider_row(
         )
         .child(
             slider()
-                .w(move || px(206.0 * scale_of(ctx)))
+                .flex_1()
                 .value(move || SliderValue::Single(value()))
                 .min(min as f64)
                 .max(max as f64)
@@ -381,17 +383,18 @@ fn section(
         .flex_row()
         .w_full()
         .bg(style_color(PANEL))
-        .rounded(move || px(4.0 * scale_of(ctx)))
+        .rounded(move || px(8.0 * scale_of(ctx)))
+        .border(px(1.0))
+        .border_color(style_color(ROW))
         .overflow_hidden()
-        .child(view().w(move || px(3.0 * scale_of(ctx))).bg(style_color(ACCENT)))
         .child(
             view()
                 .flex_1()
                 .flex_col()
-                .gap_y(move || px(5.0 * scale_of(ctx)))
-                .py(move || px(8.0 * scale_of(ctx)))
-                .px(move || px(12.0 * scale_of(ctx)))
-                .child(txt(ctx, title, TEXT, 15.0))
+                .gap_y(move || px(10.0 * scale_of(ctx)))
+                .p(move || px(14.0 * scale_of(ctx)))
+                .child(txt(ctx, title, TEXT, 16.0))
+                .child(view().w_full().h(px(1.0)).bg(style_color(CONTROL)))
                 .child(body),
         )
         .into_element()
@@ -955,7 +958,7 @@ fn preset_menu(ctx: Ctx) -> AnyElement {
                     .rounded(move || px(2.0 * scale_of(ctx)))
                     .bg(move || {
                         if selected() {
-                            style_color(ACCENT)
+                            style_color(SELECTED)
                         } else {
                             style_color(ROW)
                         }
@@ -1359,7 +1362,7 @@ fn key_row(ctx: Ctx, index: usize) -> AnyElement {
         .rounded(move || px(3.0 * scale_of(ctx)))
         .bg(move || {
             if capturing() {
-                style_color(ACCENT)
+                style_color(SELECTED)
             } else {
                 style_color(BUTTON)
             }
@@ -1451,7 +1454,7 @@ fn key_row(ctx: Ctx, index: usize) -> AnyElement {
         .rounded(move || px(3.0 * scale_of(ctx)))
         .bg(move || {
             if style_expanded() {
-                style_color(ACCENT)
+                style_color(SELECTED)
             } else {
                 style_color(BUTTON)
             }
@@ -1818,12 +1821,6 @@ fn animation_section(ctx: Ctx) -> AnyElement {
             2000.0,
             10.0,
         ))
-        .child(toggle_row(
-            ctx,
-            t_str(ctx, |t| t.key_counter),
-            |c| c.key_counter,
-            set_bool_key_counter,
-        ))
         .child(slider_row(
             ctx,
             t_str(ctx, |t| t.press_scale),
@@ -1868,35 +1865,7 @@ fn animation_section(ctx: Ctx) -> AnyElement {
                     16,
                     220,
                 )),
-        ))
-        .child(
-            view()
-                .flex_col()
-                .w_full()
-                .gap_y(move || px(2.0 * scale_of(ctx)))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(move || px(8.0 * scale_of(ctx)))
-                        .child(button_el(
-                            ctx,
-                            move || {
-                                ctx.touch();
-                                let text = ctx.text();
-                                let active = ctx.model_now(|model| model.preview_test.active);
-                                if active {
-                                    text.preview_test_stop.to_string()
-                                } else {
-                                    text.preview_test.to_string()
-                                }
-                            },
-                            Some(160.0),
-                            move || toggle_preview_test(ctx),
-                        )),
-                )
-                .child(t_lang(ctx, |t| t.preview_test_hint, TEXT_DIM, 12.0)),
-        );
+        ));
     section(ctx, t_str(ctx, |t| t.section_animation), body)
 }
 
@@ -1931,7 +1900,7 @@ fn animation_preset_button(
     )
 }
 
-fn stats_section(ctx: Ctx) -> AnyElement {
+fn stats_positions(ctx: Ctx) -> AnyElement {
     let positions = view()
         .flex_col()
         .w_full()
@@ -1955,7 +1924,7 @@ fn stats_section(ctx: Ctx) -> AnyElement {
                         .rounded(move || px(2.0 * scale_of(ctx)))
                         .bg(move || {
                             if selected() {
-                                style_color(ACCENT)
+                                style_color(SELECTED)
                             } else {
                                 style_color(CONTROL)
                             }
@@ -1979,10 +1948,25 @@ fn stats_section(ctx: Ctx) -> AnyElement {
                 }))
                 .into_element()
         }));
+    view()
+        .flex_col()
+        .gap_y(move || px(6.0 * scale_of(ctx)))
+        .child(t_lang(ctx, |t| t.stats_inline, TEXT_DIM, 13.0))
+        .child(positions)
+        .into_element()
+}
+
+fn stats_section(ctx: Ctx) -> AnyElement {
     let body = view()
         .flex_col()
         .w_full()
         .gap_y(move || px(4.0 * scale_of(ctx)))
+        .child(toggle_row(
+            ctx,
+            t_str(ctx, |t| t.key_counter),
+            |c| c.key_counter,
+            set_bool_key_counter,
+        ))
         .child(toggle_row(
             ctx,
             t_str(ctx, |t| t.show_total),
@@ -2001,26 +1985,11 @@ fn stats_section(ctx: Ctx) -> AnyElement {
             |c| c.counter_persistent,
             set_bool_counter_persistent,
         ))
-        .child(row(
-            ctx,
-            view()
-                .flex_row()
-                .items_center()
-                .w_full()
-                .gap(move || px(8.0 * scale_of(ctx)))
-                .child(
-                    t_lang(ctx, |t| t.stats_position, TEXT_DIM, 13.0)
-                        .w(move || px(128.0 * scale_of(ctx)))
-                        .flex_shrink(0.0),
-                )
-                .child(button_el(
-                    ctx,
-                    t_str(ctx, |t| t.reset_counters),
-                    Some(120.0),
-                    move || ctx.reset_counters(),
-                )),
+        .child(when(
+            move || ctx.model(|m| !m.config.stats_layer.enabled && (m.config.show_kps || m.config.show_total)),
+            move || stats_positions(ctx),
         ))
-        .child(positions);
+        .child(button_el(ctx, t_str(ctx, |t| t.reset_counters), None, move || ctx.reset_counters()));
     section(ctx, t_str(ctx, |t| t.section_stats), body)
 }
 
@@ -2214,7 +2183,7 @@ fn appearance_section(ctx: Ctx) -> AnyElement {
                 .rounded(move || px(2.0 * scale_of(ctx)))
                 .bg(move || {
                     if selected() {
-                        style_color(ACCENT)
+                        style_color(SELECTED)
                     } else {
                         style_color(CONTROL)
                     }
@@ -2562,7 +2531,7 @@ fn hotkeys_section(ctx: Ctx) -> AnyElement {
     section(ctx, t_str(ctx, |t| t.section_hotkeys), body)
 }
 
-fn window_section(ctx: Ctx) -> AnyElement {
+fn canvas_section(ctx: Ctx) -> AnyElement {
     let body = view()
         .flex_col()
         .w_full()
@@ -2586,7 +2555,15 @@ fn window_section(ctx: Ctx) -> AnyElement {
             120.0,
             1080.0,
             1.0,
-        ))
+        ));
+    section(ctx, t_str(ctx, |t| t.canvas_size), body)
+}
+
+fn window_section(ctx: Ctx) -> AnyElement {
+    let body = view()
+        .flex_col()
+        .w_full()
+        .gap_y(move || px(4.0 * scale_of(ctx)))
         .child(slider_row(
             ctx,
             t_str(ctx, |t| t.max_fps),
@@ -2626,8 +2603,6 @@ fn layers_section(ctx: Ctx) -> AnyElement {
                 }
             },
         ))
-        .child(toggle_row(ctx, t_str(ctx, |t| t.show_kps), |c| c.show_kps, set_bool_show_kps))
-        .child(toggle_row(ctx, t_str(ctx, |t| t.show_total), |c| c.show_total, set_bool_show_total))
         .child(slider_row(
             ctx,
             t_str(ctx, |t| t.window_width),
@@ -2644,6 +2619,18 @@ fn layers_section(ctx: Ctx) -> AnyElement {
             |v| format!("{v:.0}"),
             32.0, 540.0, 1.0,
         ))
+        .child(when(
+            move || ctx.model(|m| m.config.stats_layer.enabled && !m.config.show_total && !m.config.show_kps),
+            move || t_lang(ctx, |t| t.layer_hint, WARN, 12.0).into_element(),
+        ));
+    section(ctx, t_str(ctx, |t| t.section_layers), body)
+}
+
+fn caption_section(ctx: Ctx) -> AnyElement {
+    let body = view()
+        .flex_col()
+        .w_full()
+        .gap_y(move || px(4.0 * scale_of(ctx)))
         .child(toggle_row(
             ctx, t_str(ctx, |t| t.text_layer), |c| c.text_layer.enabled,
             |c| c.text_layer.enabled = !c.text_layer.enabled,
@@ -2670,7 +2657,7 @@ fn layers_section(ctx: Ctx) -> AnyElement {
             |v| format!("{v:.0}"),
             32.0, 540.0, 1.0,
         ));
-    section(ctx, t_str(ctx, |t| t.section_layers), body)
+    section(ctx, t_str(ctx, |t| t.caption_window), body)
 }
 
 fn process_section(ctx: Ctx) -> AnyElement {
@@ -2740,35 +2727,6 @@ fn presets_section(ctx: Ctx) -> AnyElement {
         .w_full()
         .gap_y(move || px(4.0 * scale_of(ctx)))
         .child(t_lang(ctx, |t| t.presets_hint, TEXT_DIM, 12.0))
-        .child(t_lang(ctx, |t| t.layout_templates, TEXT_DIM, 12.0))
-        .child(
-            view()
-                .flex_col()
-                .w_full()
-                .gap_y(move || px(4.0 * scale_of(ctx)))
-                .children(PresetTemplate::ALL.chunks(2).map(|chunk| {
-                    view()
-                        .flex_row()
-                        .w_full()
-                        .gap(move || px(8.0 * scale_of(ctx)))
-                        .children(chunk.iter().map(|&template| {
-                            button_el(
-                                ctx,
-                                template.label(),
-                                Some(250.0),
-                                move || {
-                                    ctx.edit(|model| {
-                                        model.new_preset_template = Some(template);
-                                        model.new_preset_open = true;
-                                        model.preset_menu_open = false;
-                                    });
-                                    ctx.bump();
-                                },
-                            )
-                        }))
-                        .into_element()
-                })),
-        )
         .child(
             view()
                 .flex_col()
@@ -2845,24 +2803,6 @@ fn presets_section(ctx: Ctx) -> AnyElement {
                 .gap(move || px(8.0 * scale_of(ctx)))
                 .child(button_el(
                     ctx,
-                    t_str(ctx, |t| t.save),
-                    Some(120.0),
-                    move || save_preset(ctx),
-                ))
-                .child(button_el(
-                    ctx,
-                    t_str(ctx, |t| t.revert),
-                    Some(120.0),
-                    move || request_revert_preset(ctx),
-                )),
-        ))
-        .child(row(
-            ctx,
-            view()
-                .flex_row()
-                .gap(move || px(8.0 * scale_of(ctx)))
-                .child(button_el(
-                    ctx,
                     t_str(ctx, |t| t.import_preset),
                     Some(120.0),
                     move || import_preset_action(ctx),
@@ -2874,7 +2814,39 @@ fn presets_section(ctx: Ctx) -> AnyElement {
                     move || export_current_preset(ctx),
                 )),
         ));
-    section(ctx, t_str(ctx, |t| t.section_presets), body)
+    let templates = view().flex_col().w_full()
+        .child(
+            view()
+                .flex_col()
+                .w_full()
+                .gap_y(move || px(4.0 * scale_of(ctx)))
+                .children(PresetTemplate::ALL.chunks(2).map(|chunk| {
+                    view()
+                        .flex_row()
+                        .w_full()
+                        .gap(move || px(8.0 * scale_of(ctx)))
+                        .children(chunk.iter().map(|&template| {
+                            button_el(
+                                ctx,
+                                template.label(),
+                                Some(238.0),
+                                move || {
+                                    ctx.edit(|model| {
+                                        model.new_preset_template = Some(template);
+                                        model.new_preset_open = true;
+                                        model.preset_menu_open = false;
+                                    });
+                                    ctx.bump();
+                                },
+                            )
+                        }))
+                        .into_element()
+                })),
+        );
+    view().flex_col().w_full().gap_y(move || px(8.0 * scale_of(ctx)))
+        .child(section(ctx, t_str(ctx, |t| t.section_presets), body))
+        .child(section(ctx, t_str(ctx, |t| t.layout_templates), templates))
+        .into_element()
 }
 
 fn about_section(ctx: Ctx) -> AnyElement {
@@ -2882,9 +2854,10 @@ fn about_section(ctx: Ctx) -> AnyElement {
         .flex_col()
         .w_full()
         .gap_y(move || px(4.0 * scale_of(ctx)))
-        .child(txt(ctx, "KeyOverlay 1.0.0", TEXT, 13.0))
+        .child(txt(ctx, concat!("KeyOverlay ", env!("CARGO_PKG_VERSION")), TEXT, 13.0))
         .child(txt(ctx, "GPL-3.0-or-later", TEXT_DIM, 12.0))
-        .child(t_lang(ctx, |t| t.about_original, TEXT_DIM, 12.0));
+        .child(t_lang(ctx, |t| t.about_original, TEXT_DIM, 12.0))
+        .child(button_el(ctx, t_str(ctx, |t| t.quit), Some(120.0), move || ctx.quit_app()));
     section(ctx, t_str(ctx, |t| t.section_about), body)
 }
 
@@ -3191,8 +3164,6 @@ fn preview_area(ctx: Ctx) -> AnyElement {
         .flex_col()
         .min_h(px(0.0))
         .w_full()
-        .gap_y(move || px(4.0 * scale_of(ctx)))
-        .child(t_lang(ctx, |t| t.live_preview, TEXT_DIM, 12.0))
         .child(
             canvas(move || {
                 let _ = ctx.frame.get();
@@ -3268,6 +3239,8 @@ fn page_label(text: &'static lang::Text, page: SettingsPage) -> &'static str {
         SettingsPage::Layout => text.page_layout,
         SettingsPage::Keys => text.page_keys,
         SettingsPage::Appearance => text.page_appearance,
+        SettingsPage::Background => text.page_background,
+        SettingsPage::Statistics => text.page_stats,
         SettingsPage::Animation => text.page_animation,
         SettingsPage::Window => text.page_window,
         SettingsPage::Hotkeys => text.page_hotkeys,
@@ -3282,14 +3255,14 @@ fn nav_button(ctx: Ctx, page: SettingsPage) -> AnyElement {
         .flex_row()
         .items_center()
         .w_full()
-        .h(move || px(30.0 * scale_of(ctx)))
+        .h(move || px(34.0 * scale_of(ctx)))
         .px(move || px(10.0 * scale_of(ctx)))
-        .rounded(move || px(3.0 * scale_of(ctx)))
+        .rounded(move || px(6.0 * scale_of(ctx)))
         .bg(move || {
             if selected() {
-                style_color(ACCENT)
+                style_color(0x254262ff)
             } else {
-                style_color(PANEL)
+                style_color(SIDEBAR)
             }
         })
         .hover(|s| s.bg(style_color(CONTROL_HOT)))
@@ -3304,6 +3277,12 @@ fn nav_button(ctx: Ctx, page: SettingsPage) -> AnyElement {
                 ctx.bump();
             }
         })
+        .child(view()
+            .w(px(3.0))
+            .h(move || px(16.0 * scale_of(ctx)))
+            .rounded(px(2.0))
+            .bg(move || style_color(if selected() { ACCENT } else { 0x00000000 })))
+        .gap(move || px(8.0 * scale_of(ctx)))
         .child(txt(
             ctx,
             move || {
@@ -3312,52 +3291,69 @@ fn nav_button(ctx: Ctx, page: SettingsPage) -> AnyElement {
                 page_label(lang::text(language), page).to_string()
             },
             TEXT,
-            13.0,
+            14.0,
         ))
+        .into_element()
+}
+
+fn nav_group(ctx: Ctx, label: impl IntoReactive<SharedString> + 'static, pages: &[SettingsPage]) -> AnyElement {
+    view()
+        .flex_col()
+        .w_full()
+        .gap_y(move || px(3.0 * scale_of(ctx)))
+        .child(view().px(move || px(10.0 * scale_of(ctx)))
+            .py(move || px(5.0 * scale_of(ctx)))
+            .child(txt(ctx, label, TEXT_DIM, 11.0)))
+        .children(pages.iter().copied().map(move |page| nav_button(ctx, page)))
         .into_element()
 }
 
 fn nav_column(ctx: Ctx) -> AnyElement {
     view()
-        .w(move || px(128.0 * scale_of(ctx)))
+        .w(move || px(148.0 * scale_of(ctx)))
         .h_full()
         .flex_shrink(0.0)
-        .flex_col()
-        .gap_y(move || px(4.0 * scale_of(ctx)))
-        .px(move || px(8.0 * scale_of(ctx)))
-        .py(move || px(10.0 * scale_of(ctx)))
-        .bg(style_color(PANEL))
-        .children(SettingsPage::ALL.into_iter().map(move |page| nav_button(ctx, page)))
+        .bg(style_color(SIDEBAR))
+        .child(scroll().flex_1().h_full().child(
+            view().flex_col().w_full()
+                .gap_y(move || px(16.0 * scale_of(ctx)))
+                .px(move || px(8.0 * scale_of(ctx)))
+                .py(move || px(12.0 * scale_of(ctx)))
+                .child(nav_group(ctx, t_str(ctx, |t| t.group_edit), &SettingsPage::EDIT))
+                .child(nav_group(ctx, t_str(ctx, |t| t.group_display), &SettingsPage::DISPLAY))
+                .child(nav_group(ctx, t_str(ctx, |t| t.group_manage), &SettingsPage::MANAGE)),
+        ))
         .into_element()
 }
 
 fn preview_column(ctx: Ctx) -> AnyElement {
     view()
-        .w(move || px(238.0 * scale_of(ctx)))
+        .w(move || px(258.0 * scale_of(ctx)))
         .h_full()
         .flex_shrink(0.0)
         .flex_col()
-        .gap_y(move || px(8.0 * scale_of(ctx)))
-        .px(move || px(10.0 * scale_of(ctx)))
-        .py(move || px(10.0 * scale_of(ctx)))
-        .bg(style_color(PANEL))
-        .child(
-            txt(ctx, move || status_text(ctx), ACCENT, 12.0)
-                .w_full()
-                .h(move || px(34.0 * scale_of(ctx))),
-        )
-        .child(
-            view()
-                .flex_col()
-                .w_full()
-                .h(move || px(258.0 * scale_of(ctx)))
-                .rounded(move || px(4.0 * scale_of(ctx)))
-                .border(px(1.0))
-                .border_color(style_color(CONTROL_HOT))
-                .bg(style_color(BG))
-                .p(move || px(8.0 * scale_of(ctx)))
-                .child(preview_area(ctx)),
-        )
+        .gap_y(move || px(10.0 * scale_of(ctx)))
+        .p(move || px(12.0 * scale_of(ctx)))
+        .bg(style_color(SIDEBAR))
+        .child(view().flex_row().items_center().w_full()
+            .child(t_lang(ctx, |t| t.live_preview, TEXT, 14.0))
+            .child(view().flex_1())
+            .child(txt(ctx, move || ctx.model(|m| {
+                format!("{} × {}", m.config.window_width, m.config.window_height)
+            }), TEXT_DIM, 12.0)))
+        .child(view().flex_col().w_full().flex_1().min_h(px(0.0))
+            .rounded(move || px(6.0 * scale_of(ctx)))
+            .overflow_hidden()
+            .border(px(1.0))
+            .border_color(style_color(CONTROL))
+            .child(preview_area(ctx)))
+        .child(button_el(ctx, move || {
+            let text = ctx.text();
+            ctx.model(|m| if m.preview_test.active { text.preview_test_stop } else { text.preview_test }).to_owned()
+        }, None, move || toggle_preview_test(ctx)))
+        .child(t_lang(ctx, |t| t.preview_test_hint, TEXT_DIM, 12.0))
+        .child(txt(ctx, move || status_text(ctx), ACCENT, 12.0)
+            .w_full().h(move || px(38.0 * scale_of(ctx))))
         .into_element()
 }
 
@@ -3370,35 +3366,29 @@ fn page_content(ctx: Ctx) -> AnyElement {
             .gap_y(move || px(8.0 * scale_of(ctx)))
             .p(move || px(12.0 * scale_of(ctx)));
         let column = match page {
-            SettingsPage::Layout => column.child(layout_section(ctx)),
+            SettingsPage::Layout => column.child(layout_section(ctx)).child(canvas_section(ctx)),
             SettingsPage::Keys => column.child(keys_section(ctx)),
-            SettingsPage::Appearance => column
-                .child(theme_section(ctx))
-                .child(appearance_section(ctx))
-                .child(background_section(ctx)),
-            SettingsPage::Animation => column
-                .child(animation_section(ctx))
-                .child(stats_section(ctx)),
-            SettingsPage::Window => column
-                .child(window_section(ctx))
-                .child(process_section(ctx))
-                .child(control_section(ctx))
-                .child(layers_section(ctx)),
-            SettingsPage::Hotkeys => column.child(hotkeys_section(ctx)),
+            SettingsPage::Appearance => column.child(theme_section(ctx)).child(appearance_section(ctx)),
+            SettingsPage::Background => column.child(background_section(ctx)),
+            SettingsPage::Animation => column.child(animation_section(ctx)),
+            SettingsPage::Window => column.child(window_section(ctx)).child(process_section(ctx)),
+            SettingsPage::Statistics => column
+                .child(stats_section(ctx))
+                .child(layers_section(ctx))
+                .child(caption_section(ctx)),
+            SettingsPage::Hotkeys => column.child(hotkeys_section(ctx)).child(control_section(ctx)),
             SettingsPage::Presets => column.child(presets_section(ctx)),
-            SettingsPage::Interface => column
-                .child(interface_section(ctx))
-                .child(about_section(ctx)),
+            SettingsPage::Interface => column.child(interface_section(ctx)).child(about_section(ctx)),
         };
-        column.into_element()
+        scroll().flex_1().h_full().child(column).into_element()
     })
 }
 
 fn preset_dropdown(ctx: Ctx) -> AnyElement {
     view()
         .absolute()
-        .top(move || px(42.0 * scale_of(ctx)))
-        .left(move || px(140.0 * scale_of(ctx)))
+        .top(move || px(46.0 * scale_of(ctx)))
+        .left(move || px(148.0 * scale_of(ctx)))
         .w(move || px(240.0 * scale_of(ctx)))
         .flex_col()
         .gap(move || px(2.0 * scale_of(ctx)))
@@ -3427,24 +3417,28 @@ fn header(ctx: Ctx) -> AnyElement {
         .flex_row()
         .items_center()
         .w_full()
-        .h(move || px(44.0 * scale_of(ctx)))
+        .h(move || px(54.0 * scale_of(ctx)))
         .px(move || px(12.0 * scale_of(ctx)))
         .gap(move || px(6.0 * scale_of(ctx)))
         .bg(style_color(PANEL))
         .flex_shrink(0.0)
-        .child(t_lang(ctx, |t| t.title, TEXT, 17.0))
-        .child(button_el(
-            ctx,
-            preset_label,
-            Some(170.0),
-            move || {
+        .child(txt(ctx, "KeyOverlay", TEXT, 17.0).w(move || px(130.0 * scale_of(ctx))))
+        .child(view().flex_row().items_center()
+            .w(move || px(208.0 * scale_of(ctx)))
+            .h(move || px(30.0 * scale_of(ctx)))
+            .px(move || px(10.0 * scale_of(ctx)))
+            .bg(style_color(BG)).rounded(px(5.0))
+            .border(px(1.0)).border_color(style_color(CONTROL_HOT))
+            .hover(|s| s.bg(style_color(CONTROL)))
+            .on_press(move || {
                 ctx.edit(|model| {
                     model.preset_menu_open = !model.preset_menu_open;
                     model.new_preset_open = false;
                 });
                 ctx.bump();
-            },
-        ))
+            })
+            .child(txt(ctx, preset_label, TEXT, 13.0).flex_1().truncate())
+            .child(txt(ctx, "▾", TEXT_DIM, 14.0)))
         .child(
             txt(
                 ctx,
@@ -3464,12 +3458,13 @@ fn header(ctx: Ctx) -> AnyElement {
             .flex_shrink(0.0)
             .truncate(),
         )
-        .child(button_el(
-            ctx,
-            t_str(ctx, |t| t.save),
-            Some(60.0),
-            move || save_preset(ctx),
-        ))
+        .child(view().flex_row().items_center().justify_center()
+            .w(move || px(74.0 * scale_of(ctx)))
+            .h(move || px(30.0 * scale_of(ctx)))
+            .rounded(px(5.0)).bg(style_color(0x2267b5ff))
+            .hover(|s| s.bg(style_color(0x3079ccff)))
+            .on_press(move || save_preset(ctx))
+            .child(t_lang(ctx, |t| t.save, 0xffffffff, 13.0)))
         .child(button_el(
             ctx,
             t_str(ctx, |t| t.revert),
@@ -3491,30 +3486,7 @@ fn header(ctx: Ctx) -> AnyElement {
             },
         ))
         .child(view().flex_1())
-        .child(button_el(
-            ctx,
-            move || {
-                ctx.touch();
-                ctx.model_now(|model| model.config.language.name().to_string())
-            },
-            Some(62.0),
-            move || {
-                ctx.edit(|model| model.config.language = model.config.language.next());
-                ctx.config_changed();
-            },
-        ))
-        .child(button_el(
-            ctx,
-            t_str(ctx, |t| t.close),
-            Some(62.0),
-            move || ctx.request_close_settings(),
-        ))
-        .child(button_el(
-            ctx,
-            t_str(ctx, |t| t.quit),
-            Some(62.0),
-            move || ctx.quit_app(),
-        ))
+        .child(button_el(ctx, t_str(ctx, |t| t.close), Some(74.0), move || ctx.request_close_settings()))
         .into_element()
 }
 
@@ -3546,10 +3518,7 @@ pub fn settings_content(ctx: Ctx) -> AnyElement {
                         .min_w(px(0.0))
                         .overflow_hidden()
                         .child(
-                            scroll()
-                                .flex_1()
-                                .h_full()
-                                .child(page_content(ctx)),
+                            page_content(ctx),
                         ),
                 )
                 .child(preview_column(ctx)),

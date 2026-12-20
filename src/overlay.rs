@@ -466,7 +466,7 @@ pub fn paint_preview(
     if cw > 0.0 && ch > 0.0 {
         let (scale, ox, oy) = crate::layout::preview_transform(config, width, height, ratio);
         p = paint_scene(
-            p,
+            p.save().begin_path().rect(rect_bounds(ox, oy, cw * scale, ch * scale)).clip(),
             Scene {
                 config,
                 squares,
@@ -478,7 +478,7 @@ pub fn paint_preview(
                 scale,
                 offset: (ox, oy),
             },
-        );
+        ).restore();
         if let Some(index) = dragging {
             // At small preview scales show every nth line, still aligned to snap points.
             if config.grid_step > 1 {

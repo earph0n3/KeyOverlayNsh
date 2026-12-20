@@ -85,7 +85,9 @@ pub enum SettingsPage {
     Layout,
     Keys,
     Appearance,
+    Background,
     Animation,
+    Statistics,
     Window,
     Hotkeys,
     Presets,
@@ -93,16 +95,9 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 8] = [
-        Self::Layout,
-        Self::Keys,
-        Self::Appearance,
-        Self::Animation,
-        Self::Window,
-        Self::Hotkeys,
-        Self::Presets,
-        Self::Interface,
-    ];
+    const EDIT: [Self; 5] = [Self::Layout, Self::Keys, Self::Appearance, Self::Background, Self::Animation];
+    const DISPLAY: [Self; 2] = [Self::Window, Self::Statistics];
+    const MANAGE: [Self; 3] = [Self::Presets, Self::Hotkeys, Self::Interface];
 }
 
 #[derive(Clone, Debug)]
