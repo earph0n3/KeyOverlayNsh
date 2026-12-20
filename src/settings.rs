@@ -757,6 +757,8 @@ fn create_preset(ctx: Ctx, name: &str) {
             ctx.edit(|model| {
                 model.new_preset_open = false;
                 model.new_preset_template = None;
+                let positions = model.positions();
+                model.state.positions.insert(preset_name.clone(), positions);
                 model.refresh_presets();
             });
             match load_preset_action(ctx, &preset_name) {
@@ -802,6 +804,11 @@ fn confirm_preset_name_action(ctx: Ctx, action: PresetNameAction, raw: &str) {
     match result {
         Ok(new_name) => {
             ctx.edit(|model| {
+                let positions = model.positions();
+                model.state.positions.insert(new_name.clone(), positions);
+                if action == PresetNameAction::Rename {
+                    model.state.positions.remove(&current);
+                }
                 model.preset_name_action = None;
                 model.refresh_presets();
             });
@@ -829,14 +836,19 @@ fn delete_current(ctx: Ctx) {
     }
     let (dir, name) = ctx.model_now(|model| (model.dir.clone(), model.preset_name.clone()));
     match config::delete(&dir, &name) {
-        Ok(()) => match load_preset_action(ctx, config::DEFAULT_PRESET) {
-            Ok(()) => {
-                ctx.edit(|model| model.refresh_presets());
-                let message = ctx.text().status_deleted.replacen("{}", &name, 1);
-                ctx.set_status(message);
+        Ok(()) => {
+            ctx.edit(|model| model.state.positions.remove(&name));
+            match load_preset_action(ctx, config::DEFAULT_PRESET) {
+                Ok(()) => {
+                    let message = ctx.text().status_deleted.replacen("{}", &name, 1);
+                    ctx.set_status(message);
+                }
+                Err(message) => {
+                    ctx.save_state();
+                    ctx.set_status(message);
+                }
             }
-            Err(message) => ctx.set_status(message),
-        },
+        }
         Err(message) => ctx.set_status(message),
     }
 }

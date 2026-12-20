@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use nsh_core::desktop::{
-    WindowAttributes, WindowFrame, WindowKind, WindowLevel, WindowMode, WindowPlacement,
+    WindowAttributes, WindowKind, WindowLevel, WindowMode, WindowPlacement,
     WindowPointerEvents, WindowPosition,
 };
 use nsh_core::element::desktop::{
@@ -141,7 +141,6 @@ pub struct Model {
     pub background: Option<Background>,
     pub background_name: String,
     pub preview_test: preview::PreviewTest,
-    pub last_ratio: f32,
     pub period: Duration,
     pub last_tick: Instant,
     pub input: input::InputState,
@@ -204,7 +203,6 @@ impl Model {
             background: None,
             background_name: String::new(),
             preview_test: preview::PreviewTest::new(),
-            last_ratio: 1.0,
              period: Duration::ZERO,
             last_tick: Instant::now(),
             input: input::InputState::new(),
@@ -249,6 +247,10 @@ impl Model {
 
     /// Restores per-key counters and total presses from saved state when the
     /// preset keeps cumulative counters; otherwise resets them for this run.
+    fn positions(&self) -> statefile::Positions {
+        self.state.positions.get(&self.preset_name).copied().unwrap_or_default()
+    }
+
     pub fn restore_counters_from_state(&mut self) {
         let persistent = self.config.counter_persistent;
         let saved_counts = self.state.counters.get(&self.preset_name).cloned();
@@ -486,6 +488,7 @@ fn thumbnail_uri(path: &Path) -> Option<String> {
     pub overlay_window: Stored<Option<nsh_core::element::desktop::WindowRef>>,
     pub settings_window: Stored<Option<nsh_core::element::desktop::WindowRef>>,
     pub overlay_hooks: Stored<bool>,
+    placement_revision: Signal<u64>,
 }
 
 impl Ctx {
@@ -577,7 +580,6 @@ impl Ctx {
             result
         });
         if result.is_ok() {
-            self.resize_overlay();
             self.apply_overlay_visibility();
             if let Err(error) = self.sync_control_server() {
                 self.set_status(error);
@@ -589,28 +591,6 @@ impl Ctx {
             Err(error) => error,
         };
         self.set_status(message);
-    }
-
-    /// Sizes the overlay window to the configured pixel dimensions (in
-    /// points, so device pixels stay equal to the configuration).
-    pub fn resize_overlay(&self) {
-        let ratio = pixel_ratio().max(0.01);
-        let (width, height) = self.model_now(|model| {
-            (
-                model.config.window_width as f32,
-                model.config.window_height as f32,
-            )
-        });
-        let window = self.overlay_window.with(|slot| slot.clone());
-        if let Some(window) = window {
-            window.set_bounds(WindowFrame {
-                x: None,
-                y: None,
-                width: Some(px(width / ratio)),
-                height: Some(px(height / ratio)),
-                animated: Some(false),
-            });
-        }
     }
 
     /// Rebuilds derived data without marking the preset dirty (startup,
@@ -626,7 +606,6 @@ impl Ctx {
         if let Err(error) = result {
             self.set_status(error);
         } else {
-            self.resize_overlay();
             self.apply_overlay_visibility();
             if let Err(error) = self.sync_control_server() {
                 self.set_status(error);
@@ -763,6 +742,7 @@ impl Ctx {
         if let Err(error) = statefile::save(&saved.0, &saved.1) {
             log::warn!("{error}");
         }
+        self.placement_revision.update(|v| *v = v.wrapping_add(1));
         self.apply_config();
         self.edit(|model| model.restore_counters_from_state());
         self.bump();
@@ -876,37 +856,7 @@ impl Ctx {
         }
     }
 
-    pub fn save_overlay_bounds(&self, x: f32, y: f32) {
-        if !x.is_finite() || !y.is_finite() {
-            return;
-        }
-        let changed = self.edit(|model| {
-            if model.state.overlay_position == Some((x, y)) {
-                false
-            } else {
-                model.state.overlay_position = Some((x, y));
-                true
-            }
-        });
-        if changed {
-            let saved = self.model_now(|model| (model.dir.clone(), model.state.clone()));
-            if let Err(error) = statefile::save(&saved.0, &saved.1) {
-                log::warn!("{error}");
-            }
-        }
-    }
-
-    pub fn save_overlay_position(&self) {
-        if let Some(window) = self.overlay_window.with(|slot| slot.clone())
-            && let Some(state) = window.state()
-        {
-            let origin = state.placement.bounds.origin;
-            self.save_overlay_bounds(origin.x.0, origin.y.0);
-        }
-    }
-
     pub fn quit_app(&self) {
-        self.save_overlay_position();
         let saved = self.edit(|model| {
             model.store_counters_in_state();
             (model.dir.clone(), model.state.clone())
@@ -1053,6 +1003,7 @@ fn build_ctx() -> Result<Ctx, (StartupError, PathBuf)> {
             overlay_window: stored(None),
             settings_window: stored(None),
             overlay_hooks: stored(false),
+            placement_revision: signal(0_u64),
         })
         }
         Err(error) => Err((error, dir)),
@@ -1063,7 +1014,6 @@ fn build_ctx() -> Result<Ctx, (StartupError, PathBuf)> {
 /// the status message, and request a canvas update.
 fn tick(ctx: Ctx, dt: f32) {
     let mut revision_dirty = false;
-    let mut ratio_changed = false;
     let mut new_hotkeys: Option<Hotkeys> = None;
     let mut hotkey_status: Option<String> = None;
     let mut hotkey_ended = false;
@@ -1229,20 +1179,11 @@ fn tick(ctx: Ctx, dt: f32) {
             revision_dirty = true;
         }
 
-        let ratio = pixel_ratio().max(0.01);
-        if (model.last_ratio - ratio).abs() > 0.001 {
-            model.last_ratio = ratio;
-            revision_dirty = true;
-            ratio_changed = true;
-        }
     });
     if let Some((dir, state)) = state_to_save
         && let Err(error) = statefile::save(&dir, &state)
     {
         log::warn!("{error}");
-    }
-    if ratio_changed {
-        ctx.resize_overlay();
     }
     if let Some(hotkeys) = new_hotkeys {
         match ctx.apply_new_hotkeys(hotkeys) {
@@ -1448,31 +1389,12 @@ fn overlay_content(ctx: Ctx) -> impl IntoElement {
             }
         });
     if first {
-        if let Some((x, y)) = ctx.model_now(|model| model.state.overlay_position) {
-            let ratio = pixel_ratio().max(0.01);
-            let (width, height) = ctx.model_now(|model| {
-                (
-                    model.config.window_width as f32 / ratio,
-                    model.config.window_height as f32 / ratio,
-                )
-            });
-            window.set_placement(WindowPlacement::new(
-                WindowMode::Normal,
-                Bounds::new(
-                    point(px(x), px(y)),
-                    size(px(width), px(height)),
-                ),
-            ));
-        }
+        bind_placement(ctx, None);
         let desired = ctx.model_now(|model| model.desired_overlay_visible());
         ctx.edit(|model| model.overlay_shown = desired);
         if !desired {
             window.hide();
         }
-        let context = ctx;
-        window.on_bounds_change(move |bounds| {
-            context.save_overlay_bounds(bounds.origin.x.0, bounds.origin.y.0);
-        });
     }
 
     let press = ctx;
@@ -1530,53 +1452,66 @@ impl AuxLayer {
     }
 }
 
-fn layer_content(ctx: Ctx, layer: AuxLayer) -> impl IntoElement {
+/// NSH placements are in screen points. Restore even for equal-sized presets;
+/// set_placement also fits unreachable origins onto the current displays.
+fn bind_placement(ctx: Ctx, layer: Option<AuxLayer>) {
     let window = current_window();
-    let position = ctx.model_now(|m| {
-        let saved = match layer {
-            AuxLayer::Stats => m.state.stats_position,
-            AuxLayer::Text => m.state.text_position,
-        };
-        saved.unwrap_or_else(|| {
-            let ratio = pixel_ratio().max(0.01);
-            let (x, y) = m.state.overlay_position.unwrap_or_default();
-            let offset = match layer {
-                AuxLayer::Stats => 0.0,
-                AuxLayer::Text => m.config.stats_layer.height as f32 / ratio + 8.0,
-            };
-            (x + m.config.window_width as f32 / ratio + 12.0, y + offset)
-        })
-    });
     let previous = std::cell::Cell::new(None);
     effect(move || {
-        let dimensions = ctx.model(|m| layer.config(&m.config));
+        let revision = ctx.placement_revision.get();
         let ratio = pixel_ratio().max(0.01);
-        let size = (dimensions.width as f32 / ratio, dimensions.height as f32 / ratio);
-        if previous.get() == Some(size) {
+        let (width, height) = ctx.model(|m| match layer {
+            None => (m.config.window_width, m.config.window_height),
+            Some(layer) => {
+                let d = layer.config(&m.config);
+                (d.width, d.height)
+            }
+        });
+        let key = (revision, width, height, ratio);
+        if previous.replace(Some(key)) == Some(key) {
             return;
         }
-        let origin = previous.get().is_none().then_some(position);
-        previous.set(Some(size));
-        window.set_bounds(WindowFrame {
-            x: origin.map(|p| px(p.0)),
-            y: origin.map(|p| px(p.1)),
-            width: Some(px(size.0)),
-            height: Some(px(size.1)),
-            animated: Some(false),
+        let (x, y) = ctx.model_now(|m| {
+            let positions = m.positions();
+            let (x, y) = positions.overlay.unwrap_or_default();
+            let right = x + m.config.window_width as f32 / ratio + 12.0;
+            match layer {
+                None => (x, y),
+                Some(AuxLayer::Stats) => positions.stats.unwrap_or((right, y)),
+                Some(AuxLayer::Text) => positions.text.unwrap_or((
+                    right, y + m.config.stats_layer.height as f32 / ratio + 8.0,
+                )),
+            }
         });
+        window.set_placement(WindowPlacement::new(
+            WindowMode::Normal,
+            Bounds::new(point(px(x), px(y)), size(px(width as f32 / ratio), px(height as f32 / ratio))),
+        ));
     });
     current_window().on_bounds_change(move |bounds| {
         let xy = (bounds.origin.x.0, bounds.origin.y.0);
-        if xy.0.is_finite() && xy.1.is_finite() && ctx.edit(|m| {
-            let slot = match layer {
-                AuxLayer::Stats => &mut m.state.stats_position,
-                AuxLayer::Text => &mut m.state.text_position,
-            };
-            slot.replace(xy) != Some(xy)
-        }) {
-            ctx.save_state();
+        if !xy.0.is_finite() || !xy.1.is_finite() {
+            return;
         }
+        ctx.edit(|m| {
+            let mut positions = m.positions();
+            let slot = match layer {
+                None => &mut positions.overlay,
+                Some(AuxLayer::Stats) => &mut positions.stats,
+                Some(AuxLayer::Text) => &mut positions.text,
+            };
+            if slot.replace(xy) != Some(xy) {
+                m.state.positions.insert(m.preset_name.clone(), positions);
+                if let Err(error) = statefile::save(&m.dir, &m.state) {
+                    log::warn!("{error}");
+                }
+            }
+        });
     });
+}
+
+fn layer_content(ctx: Ctx, layer: AuxLayer) -> impl IntoElement {
+    bind_placement(ctx, Some(layer));
     view().flex_1().window_drag(true)
         .on_press(move || ctx.open_settings())
         .child(canvas(move || {
@@ -1617,6 +1552,10 @@ pub fn App() -> impl IntoElement {
         }
     };
 
+    effect(move || {
+        let _ = nsh_core::element::desktop::displays();
+        ctx.placement_revision.update(|v| *v = v.wrapping_add(1));
+    });
     start_tick_loop(ctx);
     start_process_watch(ctx);
     start_control_loop(ctx);

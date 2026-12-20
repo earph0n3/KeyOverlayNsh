@@ -10,11 +10,31 @@ use crate::config::{self, Color};
 
 const STATE_FILE: &str = "state.toml";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Positions {
+    pub overlay: Option<(f32, f32)>,
+    pub stats: Option<(f32, f32)>,
+    pub text: Option<(f32, f32)>,
+}
+
+impl Positions {
+    fn read(table: &Table) -> Self {
+        let pair = |x: &str, y: &str| {
+            let x = table.get(x)?.as_float()? as f32;
+            let y = table.get(y)?.as_float()? as f32;
+            (x.is_finite() && y.is_finite()).then_some((x, y))
+        };
+        Self {
+            overlay: pair("overlay_x", "overlay_y"),
+            stats: pair("stats_x", "stats_y"),
+            text: pair("text_x", "text_y"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppState {
-    pub overlay_position: Option<(f32, f32)>,
-    pub stats_position: Option<(f32, f32)>,
-    pub text_position: Option<(f32, f32)>,
+    pub positions: BTreeMap<String, Positions>,
     pub last_preset: Option<String>,
     /// Persistent per-key counters, keyed by preset file name.
     pub counters: BTreeMap<String, Vec<u32>>,
@@ -32,13 +52,21 @@ pub fn load(dir: &Path) -> AppState {
         log::warn!("ignoring unreadable state file {}", STATE_FILE);
         return AppState::default();
     };
-    let position = |x: &str, y: &str| match (
-        document.get(x).and_then(Item::as_float),
-        document.get(y).and_then(Item::as_float),
-    ) {
-        (Some(x), Some(y)) if x.is_finite() && y.is_finite() => Some((x as f32, y as f32)),
-        _ => None,
-    };
+    let mut positions = BTreeMap::new();
+    if let Some(table) = document.get("positions").and_then(Item::as_table) {
+        for (name, item) in table.iter() {
+            if let Some(entry) = item.as_table() {
+                positions.insert(name.to_owned(), Positions::read(entry));
+            }
+        }
+    }
+    // Before 0.5.1 every preset used the same three desktop coordinates.
+    let legacy = Positions::read(document.as_table());
+    if legacy != Positions::default() {
+        for name in config::list_presets(dir).unwrap_or_default() {
+            positions.entry(name).or_insert(legacy);
+        }
+    }
     let last_preset = document
         .get("last_preset")
         .and_then(Item::as_str)
@@ -79,9 +107,7 @@ pub fn load(dir: &Path) -> AppState {
         })
         .unwrap_or_default();
     AppState {
-        overlay_position: position("overlay_x", "overlay_y"),
-        stats_position: position("stats_x", "stats_y"),
-        text_position: position("text_x", "text_y"),
+        positions,
         last_preset,
         counters,
         totals,
@@ -91,15 +117,24 @@ pub fn load(dir: &Path) -> AppState {
 
 pub fn save(dir: &Path, state: &AppState) -> Result<(), String> {
     let mut document = DocumentMut::new();
-    for (x_key, y_key, position) in [
-        ("overlay_x", "overlay_y", state.overlay_position),
-        ("stats_x", "stats_y", state.stats_position),
-        ("text_x", "text_y", state.text_position),
-    ] {
-        if let Some((x, y)) = position {
-            document[x_key] = value(x as f64);
-            document[y_key] = value(y as f64);
+    if !state.positions.is_empty() {
+        let mut positions = Table::new();
+        positions.set_implicit(true);
+        for (name, saved) in &state.positions {
+            let mut entry = Table::new();
+            for (x_key, y_key, position) in [
+                ("overlay_x", "overlay_y", saved.overlay),
+                ("stats_x", "stats_y", saved.stats),
+                ("text_x", "text_y", saved.text),
+            ] {
+                if let Some((x, y)) = position {
+                    entry.insert(x_key, value(x as f64));
+                    entry.insert(y_key, value(y as f64));
+                }
+            }
+            positions.insert(name, Item::Table(entry));
         }
+        document["positions"] = Item::Table(positions);
     }
     if let Some(name) = &state.last_preset {
         document["last_preset"] = value(name.as_str());
@@ -140,6 +175,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_layout_is_migrated_once_and_presets_then_move_independently() {
+        let dir = std::env::temp_dir().join(format!("ko-layout-{}", std::process::id()));
+        config::ensure_presets(&dir).unwrap();
+        config::duplicate_preset(&dir, config::DEFAULT_PRESET, "raid.toml").unwrap();
+        std::fs::write(dir.join(STATE_FILE),
+            "overlay_x = -200.0\noverlay_y = 45.0\nstats_x = 55.0\nstats_y = 64.0\ntext_x = 120.0\ntext_y = 70.0").unwrap();
+        let mut state = load(&dir);
+        let original = state.positions[config::DEFAULT_PRESET];
+        assert_eq!(original.overlay, Some((-200.0, 45.0)));
+        assert_eq!(original.stats, Some((55.0, 64.0)));
+        assert_eq!(original.text, Some((120.0, 70.0)));
+        assert_eq!(state.positions["raid.toml"], original);
+        state.positions.get_mut("raid.toml").unwrap().text = Some((400.0, 500.0));
+        save(&dir, &state).unwrap();
+        let mut state = load(&dir);
+        assert_eq!(state.positions[config::DEFAULT_PRESET], original);
+        assert_eq!(state.positions["raid.toml"].text, Some((400.0, 500.0)));
+        state.positions.remove("raid.toml");
+        save(&dir, &state).unwrap();
+        assert!(!load(&dir).positions.contains_key("raid.toml"));
+        let exported = dir.join("export.toml");
+        config::export_preset(&dir, "raid.toml", &exported).unwrap();
+        assert!(!std::fs::read_to_string(exported).unwrap().contains("overlay_x"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn state_round_trips() {
         let dir = std::env::temp_dir().join(format!(
             "keyoverlay-state-{}-{}",
@@ -150,9 +212,11 @@ mod tests {
                 .as_nanos()
         ));
         let mut state = AppState {
-            overlay_position: Some((12.5, -3.0)),
-            stats_position: Some((-320.0, 50.0)),
-            text_position: Some((80.0, 99.5)),
+            positions: BTreeMap::from([("osu.toml".to_owned(), Positions {
+                overlay: Some((12.5, -3.0)),
+                stats: Some((-320.0, 50.0)),
+                text: Some((80.0, 99.5)),
+            })]),
             last_preset: Some("osu.toml".to_string()),
             ..Default::default()
         };
