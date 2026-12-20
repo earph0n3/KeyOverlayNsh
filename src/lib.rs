@@ -507,6 +507,9 @@ impl Ctx {
             model.overlay_shown = desired;
             (desired, changed)
         });
+        if changed {
+            self.bump();
+        }
         if changed
             && let Some(window) = self.overlay_window.with(|slot| slot.clone())
         {
@@ -1505,6 +1508,86 @@ fn overlay_content(ctx: Ctx) -> impl IntoElement {
         )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AuxLayer {
+    Stats,
+    Text,
+}
+
+impl AuxLayer {
+    fn config(self, cfg: &Config) -> config::Layer {
+        match self {
+            Self::Stats => cfg.stats_layer,
+            Self::Text => cfg.text_layer,
+        }
+    }
+
+    fn visible(self, cfg: &Config) -> bool {
+        match self {
+            Self::Stats => cfg.stats_layer.enabled && (cfg.show_kps || cfg.show_total),
+            Self::Text => cfg.text_layer.enabled && !cfg.layer_text.trim().is_empty(),
+        }
+    }
+}
+
+fn layer_content(ctx: Ctx, layer: AuxLayer) -> impl IntoElement {
+    let window = current_window();
+    let position = ctx.model_now(|m| {
+        let saved = match layer {
+            AuxLayer::Stats => m.state.stats_position,
+            AuxLayer::Text => m.state.text_position,
+        };
+        saved.unwrap_or_else(|| {
+            let ratio = pixel_ratio().max(0.01);
+            let (x, y) = m.state.overlay_position.unwrap_or_default();
+            let offset = match layer {
+                AuxLayer::Stats => 0.0,
+                AuxLayer::Text => m.config.stats_layer.height as f32 / ratio + 8.0,
+            };
+            (x + m.config.window_width as f32 / ratio + 12.0, y + offset)
+        })
+    });
+    let previous = std::cell::Cell::new(None);
+    effect(move || {
+        let dimensions = ctx.model(|m| layer.config(&m.config));
+        let ratio = pixel_ratio().max(0.01);
+        let size = (dimensions.width as f32 / ratio, dimensions.height as f32 / ratio);
+        if previous.get() == Some(size) {
+            return;
+        }
+        let origin = previous.get().is_none().then_some(position);
+        previous.set(Some(size));
+        window.set_bounds(WindowFrame {
+            x: origin.map(|p| px(p.0)),
+            y: origin.map(|p| px(p.1)),
+            width: Some(px(size.0)),
+            height: Some(px(size.1)),
+            animated: Some(false),
+        });
+    });
+    current_window().on_bounds_change(move |bounds| {
+        let xy = (bounds.origin.x.0, bounds.origin.y.0);
+        if xy.0.is_finite() && xy.1.is_finite() && ctx.edit(|m| {
+            let slot = match layer {
+                AuxLayer::Stats => &mut m.state.stats_position,
+                AuxLayer::Text => &mut m.state.text_position,
+            };
+            slot.replace(xy) != Some(xy)
+        }) {
+            ctx.save_state();
+        }
+    });
+    view().flex_1().window_drag(true)
+        .on_press(move || ctx.open_settings())
+        .child(canvas(move || {
+            if layer == AuxLayer::Stats {
+                let _ = ctx.frame.get();
+            }
+            let ratio = pixel_ratio().max(0.01);
+            ctx.model(|m| overlay::paint_layer(m, layer, ratio))
+        }).flex_1())
+}
+
 #[component]
 pub fn App() -> impl IntoElement {
     let ctx = match build_ctx() {
@@ -1559,15 +1642,7 @@ pub fn App() -> impl IntoElement {
         )
     });
 
-    let overlay_window = app_window()
-        .id("overlay")
-        .kind(WindowKind::Overlay)
-        .title("KeyOverlay")
-        .default_size(size(
-            px(initial_size.0 / initial_ratio),
-            px(initial_size.1 / initial_ratio),
-        ))
-        .attributes(move || {
+    let overlay_attributes = move || {
             let _ = ctx.revision.get();
             let _ = pixel_ratio();
             ctx.model_now(|model| {
@@ -1595,8 +1670,36 @@ pub fn App() -> impl IntoElement {
                 attributes.shadow = Some(false);
                 attributes
             })
-        })
+    };
+    let overlay_window = app_window()
+        .id("overlay")
+        .kind(WindowKind::Overlay)
+        .title("KeyOverlay")
+        .default_size(size(
+            px(initial_size.0 / initial_ratio),
+            px(initial_size.1 / initial_ratio),
+        ))
+        .attributes(overlay_attributes)
         .content(move || overlay_content(ctx));
+
+    let auxiliary = |layer: AuxLayer| {
+        let (id, title) = match layer {
+            AuxLayer::Stats => ("stats", "KeyOverlay Stats"),
+            AuxLayer::Text => ("caption", "KeyOverlay Text"),
+        };
+        let dimensions = ctx.model_now(|m| layer.config(&m.config));
+        app_window()
+            .id(id)
+            .kind(WindowKind::Overlay)
+            .title(title)
+            .default_size(size(
+                px(dimensions.width as f32 / initial_ratio),
+                px(dimensions.height as f32 / initial_ratio),
+            ))
+            .attributes(overlay_attributes)
+            .open(move || ctx.model(|m| m.overlay_shown && layer.visible(&m.config)))
+            .content(move || layer_content(ctx, layer))
+    };
 
     let settings_window = app_window()
         .id("settings")
@@ -1660,6 +1763,8 @@ pub fn App() -> impl IntoElement {
 
     view()
         .child(overlay_window)
+        .child(auxiliary(AuxLayer::Stats))
+        .child(auxiliary(AuxLayer::Text))
         .child(settings_window)
         .into_element()
 }

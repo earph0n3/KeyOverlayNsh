@@ -13,6 +13,8 @@ const STATE_FILE: &str = "state.toml";
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppState {
     pub overlay_position: Option<(f32, f32)>,
+    pub stats_position: Option<(f32, f32)>,
+    pub text_position: Option<(f32, f32)>,
     pub last_preset: Option<String>,
     /// Persistent per-key counters, keyed by preset file name.
     pub counters: BTreeMap<String, Vec<u32>>,
@@ -30,9 +32,9 @@ pub fn load(dir: &Path) -> AppState {
         log::warn!("ignoring unreadable state file {}", STATE_FILE);
         return AppState::default();
     };
-    let overlay_position = match (
-        document.get("overlay_x").and_then(Item::as_float),
-        document.get("overlay_y").and_then(Item::as_float),
+    let position = |x: &str, y: &str| match (
+        document.get(x).and_then(Item::as_float),
+        document.get(y).and_then(Item::as_float),
     ) {
         (Some(x), Some(y)) if x.is_finite() && y.is_finite() => Some((x as f32, y as f32)),
         _ => None,
@@ -77,7 +79,9 @@ pub fn load(dir: &Path) -> AppState {
         })
         .unwrap_or_default();
     AppState {
-        overlay_position,
+        overlay_position: position("overlay_x", "overlay_y"),
+        stats_position: position("stats_x", "stats_y"),
+        text_position: position("text_x", "text_y"),
         last_preset,
         counters,
         totals,
@@ -87,9 +91,15 @@ pub fn load(dir: &Path) -> AppState {
 
 pub fn save(dir: &Path, state: &AppState) -> Result<(), String> {
     let mut document = DocumentMut::new();
-    if let Some((x, y)) = state.overlay_position {
-        document["overlay_x"] = value(x as f64);
-        document["overlay_y"] = value(y as f64);
+    for (x_key, y_key, position) in [
+        ("overlay_x", "overlay_y", state.overlay_position),
+        ("stats_x", "stats_y", state.stats_position),
+        ("text_x", "text_y", state.text_position),
+    ] {
+        if let Some((x, y)) = position {
+            document[x_key] = value(x as f64);
+            document[y_key] = value(y as f64);
+        }
     }
     if let Some(name) = &state.last_preset {
         document["last_preset"] = value(name.as_str());
@@ -141,6 +151,8 @@ mod tests {
         ));
         let mut state = AppState {
             overlay_position: Some((12.5, -3.0)),
+            stats_position: Some((-320.0, 50.0)),
+            text_position: Some((80.0, 99.5)),
             last_preset: Some("osu.toml".to_string()),
             ..Default::default()
         };

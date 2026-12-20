@@ -163,6 +163,42 @@ impl BackgroundMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layer {
+    pub enabled: bool,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for Layer {
+    fn default() -> Self {
+        Self { enabled: false, width: 360, height: 64 }
+    }
+}
+
+impl Layer {
+    fn load(doc: &DocumentMut, name: &str) -> Self {
+        let dimension = |suffix: &str, default: u32, min, max| {
+            doc.get(&format!("{name}_{suffix}"))
+                .and_then(Item::as_integer)
+                .unwrap_or(default as i64)
+                .clamp(min, max) as u32
+        };
+        let defaults = Self::default();
+        Self {
+            enabled: flag(doc, name),
+            width: dimension("width", defaults.width, 80, 1920),
+            height: dimension("height", defaults.height, 32, 540),
+        }
+    }
+
+    fn save(self, doc: &mut DocumentMut, name: &str) {
+        set(doc, name, value(self.enabled));
+        set(doc, &format!("{name}_width"), value(self.width as i64));
+        set(doc, &format!("{name}_height"), value(self.height as i64));
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub window_width: u32,
@@ -181,6 +217,9 @@ pub struct Config {
     pub key_counter: bool,
     pub show_total: bool,
     pub show_kps: bool,
+    pub stats_layer: Layer,
+    pub text_layer: Layer,
+    pub layer_text: String,
     pub stats_position: StatPosition,
     pub counter_persistent: bool,
     pub press_scale: i32,
@@ -399,6 +438,9 @@ pub fn load(dir: &Path, file_name: &str) -> Result<Config, String> {
         key_counter: boolean(&document, "key_counter", &path)?,
         show_total: flag(&document, "show_total"),
         show_kps: flag(&document, "show_kps"),
+        stats_layer: Layer::load(&document, "stats_layer"),
+        text_layer: Layer::load(&document, "text_layer"),
+        layer_text: document.get("layer_text").and_then(Item::as_str).unwrap_or("KeyOverlay").to_owned(),
         stats_position: document
             .get("stats_position")
             .and_then(Item::as_str)
@@ -501,6 +543,9 @@ pub fn save(dir: &Path, file_name: &str, config: &Config) -> Result<(), String> 
     set(&mut document, "key_counter", value(config.key_counter));
     set(&mut document, "show_total", value(config.show_total));
     set(&mut document, "show_kps", value(config.show_kps));
+    config.stats_layer.save(&mut document, "stats_layer");
+    config.text_layer.save(&mut document, "text_layer");
+    set(&mut document, "layer_text", value(config.layer_text.as_str()));
     set(
         &mut document,
         "stats_position",
@@ -1051,6 +1096,9 @@ mod tests {
             key_counter: false,
             show_total: false,
             show_kps: false,
+            stats_layer: Layer::default(),
+            text_layer: Layer::default(),
+            layer_text: "KeyOverlay".into(),
             stats_position: StatPosition::TopLeft,
             counter_persistent: false,
             press_scale: 0,
@@ -1374,6 +1422,25 @@ mod tests {
             (spacing(&config) - spacing_before).abs() < 1.5,
             "the keys left behind moved"
         );
+    }
+
+    #[test]
+    fn layers_are_optional_bounded_and_independent() {
+        let dir = scratch("layers");
+        let file = "layers.toml";
+        let mut cfg = sample();
+        cfg.stats_layer = Layer { enabled: true, width: 480, height: 72 };
+        cfg.text_layer = Layer { enabled: true, width: 230, height: 42 };
+        cfg.layer_text = "跳 \"ZX\"".into();
+        save(&dir, file, &cfg).unwrap();
+        let loaded = load(&dir, file).unwrap();
+        assert_eq!(loaded.stats_layer, cfg.stats_layer);
+        assert_eq!(loaded.text_layer, cfg.text_layer);
+        assert_eq!(loaded.layer_text, cfg.layer_text);
+        let doc = "text_layer_width = -1\ntext_layer_height = 99999".parse::<DocumentMut>().unwrap();
+        assert_eq!(Layer::load(&doc, "stats_layer"), Layer::default());
+        assert_eq!(Layer::load(&doc, "text_layer"), Layer { enabled: false, width: 80, height: 540 });
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

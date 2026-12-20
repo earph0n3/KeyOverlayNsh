@@ -190,6 +190,38 @@ fn draw_background(mut p: Painter, bg: &Background, cfg: &Config) -> Painter {
     }
 }
 
+fn stats_label(cfg: &Config, kps: u32, total: u64) -> String {
+    match (cfg.show_kps, cfg.show_total) {
+        (true, true) => format!("KPS {kps}  TOTAL {total}"),
+        (true, false) => format!("KPS {kps}"),
+        (false, true) => format!("TOTAL {total}"),
+        (false, false) => String::new(),
+    }
+}
+
+pub fn paint_layer(model: &crate::Model, layer: crate::AuxLayer, ratio: f32) -> Painter {
+    let cfg = &model.config;
+    let dimensions = layer.config(cfg);
+    let w = dimensions.width as f32;
+    let h = dimensions.height as f32;
+    let mut bg = cfg.background_color;
+    if !cfg.transparent_background {
+        bg.a = 255;
+    }
+    let p = Painter::new().scale(1.0 / ratio, 1.0 / ratio);
+    let p = fill_rect(p, 0.0, 0.0, w, h, bg);
+    let stats;
+    let label = match layer {
+        crate::AuxLayer::Stats => {
+            stats = stats_label(cfg, model.kps, model.total_presses);
+            stats.as_str()
+        }
+        crate::AuxLayer::Text => cfg.layer_text.as_str(),
+    };
+    let font = (h * 0.55).min((w - 8.0) / (label.chars().count().max(1) as f32 * 0.56));
+    centered_text(p, label, w / 2.0, h / 2.0, font, cfg.font_color)
+}
+
 /// Paints the whole overlay scene onto `p`.
 pub fn paint_scene(p: Painter, scene: Scene<'_>) -> Painter {
     let cfg = scene.config;
@@ -352,15 +384,8 @@ pub fn paint_scene(p: Painter, scene: Scene<'_>) -> Painter {
         }
     }
 
-    if cfg.show_total || cfg.show_kps {
-        let mut parts: Vec<String> = Vec::new();
-        if cfg.show_kps {
-            parts.push(format!("KPS {}", scene.kps));
-        }
-        if cfg.show_total {
-            parts.push(format!("TOTAL {}", scene.total_presses));
-        }
-        let label = parts.join("  ");
+    if !cfg.stats_layer.enabled && (cfg.show_total || cfg.show_kps) {
+        let label = stats_label(cfg, scene.kps, scene.total_presses);
         let size = ((cfg.key_size as f32) * 0.34).clamp(12.0, 40.0);
         let padding = 14.0;
         let (align, x) = match cfg.stats_position {

@@ -32,6 +32,13 @@ fading = true             # squares fade back after a hit
 key_counter = false       # count the hits in the corner
 show_total = false        # show total presses
 show_kps = false          # show presses per second
+stats_layer = false       # move enabled stats into a separate window
+stats_layer_width = 360
+stats_layer_height = 64
+text_layer = false        # show a separate caption window
+text_layer_width = 360
+text_layer_height = 64
+layer_text = "KeyOverlay"
 stats_position = "topLeft" # topLeft, topCenter, topRight, bottomLeft, bottomCenter, bottomRight
 counter_persistent = false # keep counters between launches
 press_scale = 0           # press animation scale in percent (0 = off, e.g. 10)

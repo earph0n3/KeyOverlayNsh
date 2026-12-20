@@ -2588,6 +2588,67 @@ fn window_section(ctx: Ctx) -> AnyElement {
     section(ctx, t_str(ctx, |t| t.section_window), body)
 }
 
+fn layers_section(ctx: Ctx) -> AnyElement {
+    let body = view()
+        .flex_col()
+        .w_full()
+        .gap_y(move || px(4.0 * scale_of(ctx)))
+        .child(toggle_row(
+            ctx, t_str(ctx, |t| t.stats_layer), |c| c.stats_layer.enabled,
+            |c| {
+                c.stats_layer.enabled = !c.stats_layer.enabled;
+                if c.stats_layer.enabled && !c.show_total && !c.show_kps {
+                    c.show_kps = true;
+                }
+            },
+        ))
+        .child(toggle_row(ctx, t_str(ctx, |t| t.show_kps), |c| c.show_kps, set_bool_show_kps))
+        .child(toggle_row(ctx, t_str(ctx, |t| t.show_total), |c| c.show_total, set_bool_show_total))
+        .child(slider_row(
+            ctx,
+            t_str(ctx, |t| t.window_width),
+            |c| c.stats_layer.width as f32,
+            |c, v| c.stats_layer.width = v.round() as u32,
+            |v| format!("{v:.0}"),
+            80.0, 1920.0, 1.0,
+        ))
+        .child(slider_row(
+            ctx,
+            t_str(ctx, |t| t.window_height),
+            |c| c.stats_layer.height as f32,
+            |c, v| c.stats_layer.height = v.round() as u32,
+            |v| format!("{v:.0}"),
+            32.0, 540.0, 1.0,
+        ))
+        .child(toggle_row(
+            ctx, t_str(ctx, |t| t.text_layer), |c| c.text_layer.enabled,
+            |c| c.text_layer.enabled = !c.text_layer.enabled,
+        ))
+        .child(text_field(
+            ctx, None,
+            |m| m.config.layer_text.clone(),
+            |m, value| m.config.layer_text = value,
+            t_str(ctx, |t| t.layer_text),
+        ))
+        .child(slider_row(
+            ctx,
+            t_str(ctx, |t| t.window_width),
+            |c| c.text_layer.width as f32,
+            |c, v| c.text_layer.width = v.round() as u32,
+            |v| format!("{v:.0}"),
+            80.0, 1920.0, 1.0,
+        ))
+        .child(slider_row(
+            ctx,
+            t_str(ctx, |t| t.window_height),
+            |c| c.text_layer.height as f32,
+            |c, v| c.text_layer.height = v.round() as u32,
+            |v| format!("{v:.0}"),
+            32.0, 540.0, 1.0,
+        ));
+    section(ctx, t_str(ctx, |t| t.section_layers), body)
+}
+
 fn process_section(ctx: Ctx) -> AnyElement {
     let body = view()
         .flex_col()
@@ -3246,7 +3307,8 @@ fn page_content(ctx: Ctx) -> AnyElement {
             SettingsPage::Window => column
                 .child(window_section(ctx))
                 .child(process_section(ctx))
-                .child(control_section(ctx)),
+                .child(control_section(ctx))
+                .child(layers_section(ctx)),
             SettingsPage::Hotkeys => column.child(hotkeys_section(ctx)),
             SettingsPage::Presets => column.child(presets_section(ctx)),
             SettingsPage::Interface => column
