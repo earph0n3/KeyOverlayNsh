@@ -529,6 +529,9 @@ impl Ctx {
         if changed {
             self.bump();
         }
+        if changed && desired {
+            input::discard_presses();
+        }
         if changed
             && let Some(window) = self.overlay_window.with(|slot| slot.clone())
         {
@@ -1030,12 +1033,18 @@ fn build_ctx() -> Result<Ctx, (StartupError, PathBuf)> {
 /// the status message, and request a canvas update.
 fn tick(ctx: Ctx, dt: f32) {
     let mut revision_dirty = false;
+    let mut frame_dirty = false;
     let mut new_hotkeys: Option<Hotkeys> = None;
     let mut hotkey_status: Option<String> = None;
     let mut hotkey_ended = false;
     let mut state_to_save: Option<(PathBuf, statefile::AppState)> = None;
     ctx.edit(|model| {
         // Key binding capture ("press a key...").
+        let was_animating = model.preview_test.active
+            || model.kps > 0
+            || model.slots.iter().any(|slot| {
+                slot.pressed || slot.anim > 0.0 || !slot.bars.is_empty()
+            });
         if let Some(index) = model.capture {
             if !model.capture_armed {
                 if !model
@@ -1159,9 +1168,11 @@ fn tick(ctx: Ctx, dt: f32) {
             }
             model.counters_dirty = true;
         }
+        let previous_kps = model.kps;
         let cutoff = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
         model.press_times.retain(|time| *time >= cutoff);
         model.kps = model.press_times.len() as u32;
+        let kps_changed = model.kps != previous_kps;
         state::poll(&mut model.slots, &model.pressed, &model.presses);
         state::update_press_animation(
             &mut model.slots,
@@ -1179,6 +1190,13 @@ fn tick(ctx: Ctx, dt: f32) {
         model
             .preview_test
             .advance(&model.config, &model.squares, dt);
+        frame_dirty = was_animating
+            || kps_changed
+            || frame_presses > 0
+            || model.preview_test.active
+            || model.slots.iter().any(|slot| {
+                slot.pressed || slot.anim > 0.0 || !slot.bars.is_empty()
+            });
         if model.config.counter_persistent
             && model.counters_dirty
             && model.last_counter_save.elapsed() >= Duration::from_secs(2)
@@ -1217,7 +1235,9 @@ fn tick(ctx: Ctx, dt: f32) {
             ctx.bump();
         }
     }
-    ctx.frame.update(|value| *value = value.wrapping_add(1));
+    if frame_dirty {
+        ctx.frame.update(|value| *value = value.wrapping_add(1));
+    }
 }
 
 /// Caps the tick rate to `max_fps` while following the display's frames.
@@ -1330,6 +1350,11 @@ fn start_tick_loop(ctx: Ctx) {
             let dt = last.map_or(0.0, |last| {
                 at.saturating_duration_since(last).as_secs_f32()
             });
+            if last.is_some_and(|last| {
+                at.saturating_duration_since(last) > Duration::from_millis(250)
+            }) {
+                input::discard_presses();
+            }
             last = Some(at);
             tick(ctx, dt);
         }

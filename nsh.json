@@ -1,8 +1,8 @@
 {
   "name": "KeyOverlay",
   "id": "com.example.keyoverlay",
-  "version": "0.7.1",
-  "build": 9,
+  "version": "0.7.2",
+  "build": 10,
   "singleInstance": true,
   "icon": "assets/icon.png",
   "rust": ".",

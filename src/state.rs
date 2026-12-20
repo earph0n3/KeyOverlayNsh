@@ -123,11 +123,7 @@ pub fn move_bars(
             bar.y -= move_dist;
         }
 
-        if let Some(first) = slot.bars.first()
-            && first.y + first.h < 0.0
-        {
-            slot.bars.remove(0);
-        }
+        slot.bars.retain(|bar| bar.y + bar.h >= 0.0);
     }
 }
 
@@ -153,6 +149,18 @@ mod tests {
         assert_eq!(slots[0].bars.len(), 1);
         assert!(!slots[0].pressed);
         assert_eq!(slots[0].hold, 0);
+    }
+
+    #[test]
+    fn all_expired_bars_are_dropped_in_the_same_frame() {
+        let mut slots = vec![KeySlot::new()];
+        poll(&mut slots, &[false], &[2]);
+        move_bars(&mut slots, &[square()], 5, 0.016, 600.0);
+        assert_eq!(slots[0].bars.len(), 2);
+        slots[0].bars[0].y = -600.0;
+        slots[0].bars[1].y = -10.0;
+        move_bars(&mut slots, &[square()], 5, 0.016, 600.0);
+        assert!(slots[0].bars.is_empty());
     }
 
     #[test]

@@ -53,6 +53,15 @@ pub fn raw_active() -> bool {
     RAW_ACTIVE.load(Ordering::Relaxed)
 }
 
+/// Drops key-down transitions accumulated while no display frame was ticked
+/// (overlay hidden or the session paused), so showing the overlay does not
+/// spawn stale bars for presses from another application.
+pub fn discard_presses() {
+    for presses in &PRESSES {
+        presses.store(0, Ordering::Relaxed);
+    }
+}
+
 /// Registers or drops the global mouse listener. Mouse movement arrives
 /// at the polling rate of the device; keeping it registered when only
 /// keyboard keys are watched wastes messages during gameplay.
@@ -381,3 +390,23 @@ pub fn vk_down(vkey: u32) -> bool {
 
 #[allow(dead_code)]
 fn _assert_hinstance(_: HINSTANCE) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discard_presses_clears_pending_transitions_but_keeps_key_state() {
+        set_down(0x5A, true);
+        set_down(0x5A, false);
+        assert_eq!(take_raw_presses(0x5A), 1);
+        set_down(0x5A, true);
+        set_down(0x5A, false);
+        discard_presses();
+        assert_eq!(take_raw_presses(0x5A), 0);
+        set_down(0x58, true);
+        discard_presses();
+        assert!(raw_bit(0x58));
+        set_down(0x58, false);
+    }
+}
