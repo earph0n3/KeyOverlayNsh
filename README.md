@@ -99,9 +99,10 @@ in `src/main.rs` so `cargo run` enforces it too.
   window; switching presets or toggling the setting opens the matching window
   because NSH cannot change `transparent` after a window opens. Transparent
   bar fading uses per-bar alpha/gradients instead of a per-frame
-  `DestinationOut` offscreen composite, and the tick loop races compositor
-  frames with a timer deadline so a late `DwmFlush` during gameplay does not
-  lower the configured `max_fps` cadence.
+  `DestinationOut` offscreen composite. Capped animation ticks are driven by
+  a high-resolution timer instead of `DwmFlush`, so a busy fullscreen game
+  (for example osu! with the Optimal frame limiter) cannot throttle the
+  overlay's `max_fps` cadence.
 - The settings window uses a left navigation column (Layout, Keys, Appearance,
   Animation, Window, Hotkeys, Presets, Interface), a fixed top bar with the
   preset selector, Save / Revert / Save as, unsaved indicator and window
@@ -163,10 +164,11 @@ in `src/main.rs` so `cargo run` enforces it too.
   deleted. Deleting the image currently used by the preset is refused, and
   the live preview follows the selected background mode (original, stretch,
   fill, fit, tile).
-- Frame pacing: the tick loop follows the display's frame clock and skips
-  ticks until the configured `max_fps` interval has elapsed. `max_fps = 0`
-  updates animation state every display frame rather than uncapped; key
-  polling still runs every tick.
+- Frame pacing: when `max_fps > 0` the tick loop wakes on a fixed
+  high-resolution timer deadline (keeping phase across jitter, without catch-up
+  bursts) and does not depend on display-frame callbacks or a `DwmFlush`
+  ticker. `max_fps = 0` follows the display's frames instead; key polling still
+  runs every tick.
 - `vendor/nsh-platform-windows/` is a local copy of the Windows NSH backend
   with one fix: `gfx::Latency::wait` no longer blocks in
   `UnregisterWaitEx(INVALID_HANDLE_VALUE)` while a deferred frame wait is

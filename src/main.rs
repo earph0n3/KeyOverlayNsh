@@ -12,6 +12,12 @@ use nsh_platform_windows as platform;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> impl std::process::Termination {
     env_logger::init();
+    // Keep the overlay's capped tick loop accurate when display-frame wakes
+    // are delayed by a busy fullscreen game.
+    #[cfg(target_os = "windows")]
+    unsafe {
+        windows_sys::Win32::Media::timeBeginPeriod(1);
+    }
     platform::run_app(
         platform::AppSource::Rust(
             platform::Root::of::<nsh_app_keyoverlay::App>()

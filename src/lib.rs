@@ -21,9 +21,7 @@ mod state;
 mod statefile;
 mod themes;
 
-use std::future::poll_fn;
 use std::path::{Path, PathBuf};
-use std::task::Poll;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use nsh_core::desktop::{
@@ -1240,108 +1238,32 @@ fn tick(ctx: Ctx, dt: f32) {
     }
 }
 
-/// Caps the tick rate to `max_fps` while following the display's frames.
+/// Advances a fixed-rate tick deadline after a tick at `now`.
 ///
-/// A frame-driven limiter must tolerate jitter without skipping an extra
-/// display frame: `next_due` advances by whole periods and is anchored to
-/// the compositor's frame timestamps, not to `Instant::now()` after handling.
-#[derive(Default)]
-struct FramePacer {
-    period: Duration,
-    next_due: Option<Instant>,
-}
-
-impl FramePacer {
-    fn sync_period(&mut self, period: Duration) {
-        if period != self.period {
-            self.period = period;
-            self.next_due = None;
-        }
-    }
-
-    fn tolerance(&self) -> Duration {
-        (self.period / 4).min(Duration::from_millis(1))
-    }
-
-    fn should_tick(&mut self, at: Instant, period: Duration) -> bool {
-        self.sync_period(period);
-        if period.is_zero() {
-            return true;
-        }
-        let tolerance = self.tolerance();
-        match self.next_due {
-            None => {
-                self.next_due = Some(at + period);
-                true
-            }
-            Some(due) if at + tolerance < due => false,
-            Some(due) => {
-                let next = due + period;
-                self.next_due = Some(if next <= at { at + period } else { next });
-                true
-            }
-        }
-    }
+/// Normal late wakes keep the original phase by advancing from `due`; if the
+/// process fell more than a full period behind, it restarts from `now` rather
+/// than running a catch-up burst.
+fn advance_tick_due(due: Instant, now: Instant, period: Duration) -> Instant {
+    let next = due + period;
+    if next <= now { now + period } else { next }
 }
 
 #[cfg(test)]
-mod frame_pacer_tests {
-    use super::FramePacer;
+mod tick_schedule_tests {
+    use super::advance_tick_due;
     use std::time::{Duration, Instant};
 
-    fn run(frame_us: u64, seconds: u64) -> (usize, Duration) {
+    #[test]
+    fn late_wakes_keep_phase_and_long_stalls_do_not_burst() {
         let start = Instant::now();
-        let step = Duration::from_micros(frame_us);
-        let period = Duration::from_secs_f64(1.0 / 60.0);
-        let mut pacer = FramePacer::default();
-        let mut ticks = 0;
-        let mut last_tick = None;
-        let mut max_gap = Duration::ZERO;
-        let frames = seconds * 1_000_000 / frame_us;
-        for index in 0..=frames {
-            let at = start + step * index as u32;
-            if pacer.should_tick(at, period) {
-                ticks += 1;
-                if let Some(previous) = last_tick {
-                    max_gap = max_gap.max(at.saturating_duration_since(previous));
-                }
-                last_tick = Some(at);
-            }
-        }
-        (ticks, max_gap)
-    }
-
-    #[test]
-    fn half_rate_on_120hz_ticks_once_per_two_frames() {
-        let (ticks, max_gap) = run(8_333, 2);
-        assert!((118..=122).contains(&ticks), "ticks={ticks}");
-        assert!(max_gap <= Duration::from_millis(20), "gap={max_gap:?}");
-    }
-
-    #[test]
-    fn slower_or_irregular_compositor_does_not_halve_the_rate() {
-        for frame_us in [14_286, 13_333, 11_111, 10_000] {
-            let (ticks, max_gap) = run(frame_us, 2);
-            assert!(
-                (115..=125).contains(&ticks),
-                "frame={frame_us}us ticks={ticks} gap={max_gap:?}"
-            );
-            assert!(max_gap <= Duration::from_millis(35), "frame={frame_us}us gap={max_gap:?}");
-        }
-    }
-
-    #[test]
-    fn uncapped_ticks_each_frame_and_stalled_frames_do_not_burst() {
-        let start = Instant::now();
-        let period = Duration::from_secs_f64(1.0 / 60.0);
-        let mut pacer = FramePacer::default();
-        assert!(pacer.should_tick(start, Duration::ZERO));
-        assert!(pacer.should_tick(start + Duration::from_millis(1), Duration::ZERO));
-
-        let mut burst = FramePacer::default();
-        assert!(burst.should_tick(start, period));
-        assert!(burst.should_tick(start + Duration::from_secs(1), period));
-        assert!(!burst.should_tick(start + Duration::from_secs(1) + Duration::from_millis(8), period));
+        let period = Duration::from_micros(16_667);
+        let due = start + period;
+        assert_eq!(
+            advance_tick_due(due, due + Duration::from_millis(2), period),
+            due + period
+        );
+        let now = due + Duration::from_millis(100);
+        assert_eq!(advance_tick_due(due, now, period), now + period);
     }
 }
 
@@ -1360,49 +1282,36 @@ fn run_tick(ctx: Ctx, at: Instant, last: &mut Option<Instant>) {
 
 fn start_tick_loop(ctx: Ctx) {
     spawn(async move {
-        let mut pacer = FramePacer::default();
         let mut last: Option<Instant> = None;
+        let mut period = Duration::ZERO;
+        let mut next_due: Option<Instant> = None;
         loop {
-            let period = ctx.model_now(|model| model.period);
+            let current_period = ctx.model_now(|model| model.period);
+            if current_period != period {
+                period = current_period;
+                next_due = None;
+            }
             if period.is_zero() {
+                // Uncapped follows the display's frames.
                 let at = next_frame().await;
-                pacer.should_tick(at, period);
                 run_tick(ctx, at, &mut last);
                 continue;
             }
             let now = Instant::now();
-            pacer.sync_period(period);
-            let Some(due) = pacer.next_due else {
-                if pacer.should_tick(now, period) {
-                    run_tick(ctx, now, &mut last);
+            let due = match next_due {
+                Some(due) => due,
+                None => {
+                    let due = now + period;
+                    next_due = Some(due);
+                    due
                 }
-                continue;
             };
-            let tolerance = pacer.tolerance();
-            if now >= due + tolerance {
-                if pacer.should_tick(now, period) {
-                    run_tick(ctx, now, &mut last);
-                }
+            if now < due {
+                timer_until(due).await;
                 continue;
             }
-            // DWM's frame ticker can slow down or stall while a fullscreen
-            // game owns the GPU. Race it with the tick deadline so animation
-            // keeps its configured cadence even when DwmFlush is late.
-            let mut frame = Box::pin(next_frame());
-            let mut timeout = Box::pin(timer_until(due + tolerance));
-            let at = poll_fn(move |cx| {
-                if let Poll::Ready(at) = frame.as_mut().poll(cx) {
-                    return Poll::Ready(at);
-                }
-                if timeout.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(Instant::now());
-                }
-                Poll::Pending
-            })
-            .await;
-            if pacer.should_tick(at, period) {
-                run_tick(ctx, at, &mut last);
-            }
+            run_tick(ctx, now, &mut last);
+            next_due = Some(advance_tick_due(due, now, period));
         }
     });
 }
