@@ -134,6 +134,7 @@ pub struct Model {
     pub config: Config,
 
     pub squares: Vec<Square>,
+    layout_drag: Option<layout::Drag>,
     pub labels: Vec<String>,
     pub inputs: Vec<keys::Input>,
     pub slots: Vec<KeySlot>,
@@ -196,6 +197,7 @@ impl Model {
             preset_dirty: false,
             config,
             squares: Vec::new(),
+            layout_drag: None,
             labels: Vec::new(),
             inputs: Vec::new(),
              slots: Vec::new(),
@@ -334,7 +336,7 @@ impl Model {
             });
             inputs.push(parsed.input);
         }
-        let squares = layout::create_squares(
+        let mut squares = layout::create_squares(
             self.config.keys.len() as u32,
             self.config.outline_thickness,
             self.config.key_size,
@@ -342,6 +344,13 @@ impl Model {
             self.config.window_width,
             ratio_y,
         );
+
+        for (square, position) in squares.iter_mut().zip(&self.config.key_positions) {
+            if let Some((x, y)) = position {
+                square.place(&self.config, *x as f32, *y as f32, 1);
+            }
+        }
+        self.layout_drag = None;
 
         let background = if self.config.background_image.is_empty() {
             None

@@ -1782,6 +1782,18 @@ fn layout_section(ctx: Ctx) -> AnyElement {
             20.0,
             1.0,
         ));
+    let body = body
+        .child(t_lang(ctx, |t| t.drag_hint, TEXT_DIM, 12.0))
+        .child(slider_row(
+            ctx, t_str(ctx, |t| t.grid_step), |c| c.grid_step as f32,
+            |c, v| c.grid_step = v as u32, |v| format!("{v:.0}"), 1.0, 50.0, 1.0,
+        ))
+        .child(button_el(ctx, t_str(ctx, |t| t.reset_layout), None, move || {
+            if ctx.model_now(|m| m.config.key_positions.iter().any(Option::is_some)) {
+                ctx.edit(|m| m.config.key_positions.fill(None));
+                ctx.config_changed();
+            }
+        }));
     section(ctx, t_str(ctx, |t| t.section_layout), body)
 }
 
@@ -3147,6 +3159,31 @@ fn background_section(ctx: Ctx) -> AnyElement {
 
 // --- Window content ---------------------------------------------------------
 
+fn finish_drag(ctx: Ctx, cancelled: bool) {
+    let changed = ctx.edit(|m| {
+        let Some(drag) = m.layout_drag.take() else { return false };
+        let square = &mut m.squares[drag.index];
+        if cancelled {
+            *square = drag.start;
+            return false;
+        }
+        if square.x == drag.start.x && square.y == drag.start.y {
+            return false;
+        }
+        m.config.key_positions[drag.index] = Some((
+            (square.x - square.outline).round() as u32,
+            (square.top() - square.outline).round() as u32,
+        ));
+        m.preset_dirty = true;
+        true
+    });
+    if changed {
+        ctx.set_status(ctx.text().status_applied);
+    } else {
+        ctx.bump();
+    }
+}
+
 fn preview_area(ctx: Ctx) -> AnyElement {
     let size = signal((200.0_f32, 160.0_f32));
     view()
@@ -3186,6 +3223,7 @@ fn preview_area(ctx: Ctx) -> AnyElement {
                         model.background.as_ref(),
                         total_presses,
                         kps,
+                        model.layout_drag.map(|drag| drag.index),
                     )
                 })
             })
@@ -3195,7 +3233,32 @@ fn preview_area(ctx: Ctx) -> AnyElement {
                 let width = frame.size.width.0.max(1.0);
                 let height = frame.size.height.0.max(1.0);
                 size.set((width, height));
-            }),
+            })
+            .claim_touches(TouchClaim::on_start().ask(move |request: &ClaimRequest| {
+                if ctx.page.get_untracked() != SettingsPage::Layout { return; }
+                let (w, h) = size.get_untracked();
+                let at = request.event.location;
+                let drag = ctx.model_now(|m| {
+                    let transform = crate::layout::preview_transform(&m.config, w, h, pixel_ratio());
+                    crate::layout::Drag::begin(&m.squares, transform, at.x.0, at.y.0)
+                });
+                if drag.is_some() {
+                    ctx.edit(|m| m.layout_drag = drag);
+                    request.claim();
+                }
+            }))
+            .keep_touches(true)
+            .on_responder_move(move |event: &ResponderEvent| {
+                let delta = event.gesture.delta;
+                ctx.edit(|m| {
+                    if let Some(drag) = m.layout_drag {
+                        m.squares[drag.index] = drag.moved(&m.config, delta.x.0, delta.y.0);
+                    }
+                });
+                ctx.frame.update(|frame| *frame = frame.wrapping_add(1));
+            })
+            .on_responder_release(move |_: &ResponderEvent| finish_drag(ctx, false))
+            .on_responder_terminate(move |_: &ResponderEvent| finish_drag(ctx, true)),
         )
         .into_element()
 }

@@ -17,6 +17,7 @@ outline_thickness = 5     # frame drawn around each square
 bar_speed = 600.0         # how fast the hit bar travels up, pixels/second
 window_width = 240
 window_height = 700
+grid_step = 10             # drag grid in pixels; 1 for pixel precision
 
 # Colours are "#RRGGBB" or "#RRGGBBAA" (the last two digits are opacity).
 background_color = "#000000FF"

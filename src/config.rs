@@ -209,6 +209,9 @@ pub struct Config {
     pub display_keys: Vec<String>,
     /// Parallel to `keys`; optional per-key style overrides.
     pub key_styles: Vec<KeyStyle>,
+    /// Outer top-left corner in overlay pixels. None follows the automatic row.
+    pub key_positions: Vec<Option<(u32, u32)>>,
+    pub grid_step: u32,
     pub key_size: i32,
     pub bar_speed: f32,
     pub margin: i32,
@@ -262,6 +265,7 @@ impl Config {
         self.keys.push(candidate);
         self.display_keys.push(String::new());
         self.key_styles.push(KeyStyle::default());
+        self.key_positions.push(None);
         self.window_width = self.window_width.saturating_add(step);
     }
 
@@ -283,6 +287,7 @@ impl Config {
         self.keys.swap(index, target);
         self.display_keys.swap(index, target);
         self.key_styles.swap(index, target);
+        self.key_positions.swap(index, target);
         true
     }
 
@@ -292,15 +297,15 @@ impl Config {
         if index < self.keys.len() {
             let step = self.key_step();
             self.keys.remove(index);
-            self.display_keys.truncate(self.keys.len());
+            self.display_keys.remove(index);
+            self.key_positions.remove(index);
             if index < self.key_styles.len() {
                 self.key_styles.remove(index);
             }
             self.key_styles.resize_with(self.keys.len(), KeyStyle::default);
-            self.window_width = self
-                .window_width
-                .saturating_sub(step)
-                .max(self.minimum_width());
+            if self.key_positions.iter().all(Option::is_none) {
+                self.window_width = self.window_width.saturating_sub(step).max(self.minimum_width());
+            }
         }
     }
 
@@ -344,6 +349,7 @@ impl Config {
         self.keys = keys.iter().map(|key| (*key).to_string()).collect();
         self.display_keys = labels.iter().map(|label| (*label).to_string()).collect();
         self.key_styles = vec![KeyStyle::default(); self.keys.len()];
+        self.key_positions = vec![None; self.keys.len()];
         self.key_size = 70;
         self.margin = margin;
         self.outline_thickness = 5;
@@ -423,6 +429,19 @@ pub fn load(dir: &Path, file_name: &str) -> Result<Config, String> {
     }
     display_keys.resize(keys.len(), String::new());
     let key_styles = parse_key_styles(&document, keys.len());
+    let mut key_positions = vec![None; keys.len()];
+    if let Some(positions) = document.get("key_positions").and_then(Item::as_table) {
+        for (index, entry) in positions.iter() {
+            if let Ok(index) = index.parse::<usize>()
+                && let Some(slot) = key_positions.get_mut(index)
+                && let Some(pair) = entry.as_array()
+                && pair.len() == 2
+            {
+                let coordinate = |i| pair.get(i)?.as_integer()?.try_into().ok();
+                *slot = coordinate(0).zip(coordinate(1));
+            }
+        }
+    }
 
     let config = Config {
         window_width: uint(&document, "window_width", &path)?,
@@ -430,6 +449,8 @@ pub fn load(dir: &Path, file_name: &str) -> Result<Config, String> {
         keys,
         display_keys,
         key_styles,
+        key_positions,
+        grid_step: document.get("grid_step").and_then(Item::as_integer).unwrap_or(10).clamp(1, 50) as u32,
         key_size: int(&document, "key_size", &path)?,
         bar_speed: float(&document, "bar_speed", &path)?,
         margin: int(&document, "margin", &path)?,
@@ -521,6 +542,21 @@ pub fn save(dir: &Path, file_name: &str, config: &Config) -> Result<(), String> 
     set(&mut document, "keys", strings(&config.keys));
     set(&mut document, "display_keys", strings(&config.display_keys));
     save_key_styles(&mut document, &config.key_styles);
+    set(&mut document, "grid_step", value(config.grid_step as i64));
+    let mut positions = Table::new();
+    for (index, position) in config.key_positions.iter().enumerate() {
+        if let Some((x, y)) = position {
+            let mut pair = Array::new();
+            pair.push(*x as i64);
+            pair.push(*y as i64);
+            positions.insert(&index.to_string(), value(pair));
+        }
+    }
+    if positions.is_empty() {
+        document.remove("key_positions");
+    } else {
+        set(&mut document, "key_positions", Item::Table(positions));
+    }
     set(
         &mut document,
         "window_width",
@@ -1088,6 +1124,8 @@ mod tests {
             keys: vec!["Z".into(), "X".into()],
             display_keys: vec![String::new(), CJK_LABEL.into()],
             key_styles: vec![KeyStyle::default(), KeyStyle::default()],
+            key_positions: vec![None; 2],
+            grid_step: 10,
             key_size: 70,
             bar_speed: 600.0,
             margin: 25,
@@ -1531,6 +1569,42 @@ mod tests {
     }
 
     #[test]
+    fn drag_uses_letterboxed_pixels_and_clamps_the_entire_outline() {
+        let mut cfg = sample();
+        cfg.window_width = 240;
+        cfg.window_height = 700;
+        let mut s = layout::Square { x: 0.0, y: 0.0, size: 70.0, outline: 5.0 };
+        s.place(&cfg, 20.0, 510.0, 1);
+        let transform = layout::preview_transform(&cfg, 300.0, 350.0, 1.5);
+        assert!(layout::Drag::begin(&[s], transform, 20.0, 280.0).is_none());
+        let drag = layout::Drag::begin(&[s], transform, 110.0, 280.0).unwrap();
+        let moved = drag.moved(&cfg, 16.0, -41.0);
+        assert_eq!((moved.x, moved.top()), (55.0, 435.0));
+        let edge = drag.moved(&cfg, 500.0, -500.0);
+        assert_eq!((edge.x, edge.top()), (165.0, 5.0));
+    }
+
+    #[test]
+    fn dragged_keys_follow_edits_and_reset_to_automatic_layout() {
+        let dir = scratch("drag");
+        let mut cfg = sample();
+        cfg.key_positions[1] = Some((130, 220));
+        cfg.grid_step = 5;
+        save(&dir, "drag.toml", &cfg).unwrap();
+        let mut cfg = load(&dir, "drag.toml").unwrap();
+        assert_eq!(cfg.grid_step, 5);
+        assert_eq!(cfg.key_positions, [None, Some((130, 220))]);
+        cfg.move_key(1, -1);
+        cfg.add_key();
+        cfg.remove_key(1);
+        assert_eq!(cfg.key_positions, [Some((130, 220)), None]);
+        cfg.apply_template(PresetTemplate::FourK);
+        save(&dir, "drag.toml", &cfg).unwrap();
+        assert_eq!(load(&dir, "drag.toml").unwrap().key_positions, [None; 4]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn per_key_styles_round_trip_and_follow_key_edits() {
         let dir = scratch("key-styles");
         let file = "styled.toml";
@@ -1591,6 +1665,7 @@ mod tests {
     fn moving_a_key_keeps_labels_aligned_and_stops_at_the_edges() {
         let dir = scratch("move");
         let mut config = load(&dir, DEFAULT_PRESET).unwrap();
+        config.add_key();
         config.keys = vec!["Z".into(), "X".into(), "C".into()];
         config.display_keys = vec!["left".into(), "".into(), "right".into()];
         assert!(config.move_key(2, -1));

@@ -178,6 +178,8 @@ mod tests {
             keys: keys.iter().map(|key| key.to_string()).collect(),
             display_keys: vec![String::new(); keys.len()],
             key_styles: vec![KeyStyle::default(); keys.len()],
+            key_positions: vec![None; keys.len()],
+            grid_step: 10,
             key_size: 70,
             bar_speed: 600.0,
             margin: 25,

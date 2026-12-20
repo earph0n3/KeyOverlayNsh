@@ -1,8 +1,7 @@
 //! Overlay drawing on an NSH canvas.
 //!
-//! The scene is drawn in the same order as the original SFML renderer:
-//! background colour -> background image -> squares and labels -> counters and
-//! bars -> fading strips. Coordinates stay in configuration pixels; a canvas
+//! Bars and fading strips sit behind the keys so upper rows stay visible.
+//! Coordinates stay in configuration pixels; a canvas
 //! transform maps them to points (window DPI for the overlay, preview scale
 //! for the settings preview).
 
@@ -249,6 +248,58 @@ pub fn paint_scene(p: Painter, scene: Scene<'_>) -> Painter {
 
     let char_size = crate::layout::char_size(cfg.key_size) as f32;
 
+    // Keep the fade behind movable keys, including keys in the top row.
+    for (index, slot) in scene.slots.iter().enumerate() {
+        let color = cfg.key_styles.get(index).and_then(|s| s.bar_color).unwrap_or(cfg.bar_color);
+        for bar in &slot.bars {
+            p = fill_rect(p, bar.x, bar.y, bar.w, bar.h, color);
+        }
+    }
+
+    // Fading strip, matching `Fading.GetBackgroundColorFadingTexture`.
+    //
+    // The original builds 255 stacked strips of decreasing alpha. In NSH a
+    // composite other than SourceOver (needed for a see-through background)
+    // records the destination and combines it again per operation, so 255
+    // DestinationOut strips cost hundreds of offscreen combines each frame.
+    // One linear gradient over the same height produces the same fade in a
+    // single composite operation.
+    if cfg.fading {
+        let ratio_y = h / 960.0;
+        let height = 510.0 * ratio_y;
+        if w > 0.0 && height > 0.0 {
+            let (composite, opacity) = if !cfg.transparent_background {
+                (Composite::SourceOver, 1.0)
+            } else if cfg.background_color.a == 0 {
+                (Composite::DestinationOut, 1.0)
+            } else {
+                (
+                    Composite::SourceOver,
+                    cfg.background_color.a as f32 / 255.0,
+                )
+            };
+            let base = cfg.background_color;
+            let top = Rgba {
+                r: base.r as f32 / 255.0,
+                g: base.g as f32 / 255.0,
+                b: base.b as f32 / 255.0,
+                a: opacity,
+            };
+            let clear = Rgba { a: 0.0, ..top };
+            let gradient = CanvasGradient::linear(
+                point(px(0.0), px(0.0)),
+                point(px(0.0), px(height)),
+            )
+            .add_color_stop(percentage(0.0), top)
+            .add_color_stop(percentage(1.0), clear);
+            p = p
+                .composite(composite)
+                .fill_style(gradient)
+                .fill_rect(0.0, 0.0, w, height)
+                .composite(Composite::SourceOver);
+        }
+    }
+
     // Squares and key labels.
     for (index, (slot, square)) in scene.slots.iter().zip(scene.squares).enumerate() {
         let style = cfg.key_styles.get(index);
@@ -312,17 +363,8 @@ pub fn paint_scene(p: Painter, scene: Scene<'_>) -> Painter {
                 font_color,
             );
         }
-    }
 
-    // Counters and bars.
-    for (index, (slot, square)) in scene.slots.iter().zip(scene.squares).enumerate() {
-        let style = cfg.key_styles.get(index);
-        let font_color = style
-            .and_then(|style| style.font_color)
-            .unwrap_or(cfg.font_color);
-        let bar_color = style
-            .and_then(|style| style.bar_color)
-            .unwrap_or(cfg.bar_color);
+        let font_color = font_base;
         let show_counter = style.and_then(|style| style.counter).unwrap_or(cfg.key_counter);
         if show_counter {
             let counter = slot.counter.to_string();
@@ -334,53 +376,6 @@ pub fn paint_scene(p: Painter, scene: Scene<'_>) -> Painter {
                 char_size,
                 font_color,
             );
-        }
-        for bar in &slot.bars {
-            p = fill_rect(p, bar.x, bar.y, bar.w, bar.h, bar_color);
-        }
-    }
-
-    // Fading strip, matching `Fading.GetBackgroundColorFadingTexture`.
-    //
-    // The original builds 255 stacked strips of decreasing alpha. In NSH a
-    // composite other than SourceOver (needed for a see-through background)
-    // records the destination and combines it again per operation, so 255
-    // DestinationOut strips cost hundreds of offscreen combines each frame.
-    // One linear gradient over the same height produces the same fade in a
-    // single composite operation.
-    if cfg.fading {
-        let ratio_y = h / 960.0;
-        let height = 510.0 * ratio_y;
-        if w > 0.0 && height > 0.0 {
-            let (composite, opacity) = if !cfg.transparent_background {
-                (Composite::SourceOver, 1.0)
-            } else if cfg.background_color.a == 0 {
-                (Composite::DestinationOut, 1.0)
-            } else {
-                (
-                    Composite::SourceOver,
-                    cfg.background_color.a as f32 / 255.0,
-                )
-            };
-            let base = cfg.background_color;
-            let top = Rgba {
-                r: base.r as f32 / 255.0,
-                g: base.g as f32 / 255.0,
-                b: base.b as f32 / 255.0,
-                a: opacity,
-            };
-            let clear = Rgba { a: 0.0, ..top };
-            let gradient = CanvasGradient::linear(
-                point(px(0.0), px(0.0)),
-                point(px(0.0), px(height)),
-            )
-            .add_color_stop(percentage(0.0), top)
-            .add_color_stop(percentage(1.0), clear);
-            p = p
-                .composite(composite)
-                .fill_style(gradient)
-                .fill_rect(0.0, 0.0, w, height)
-                .composite(Composite::SourceOver);
         }
     }
 
@@ -432,6 +427,7 @@ pub fn paint_preview(
     background: Option<&Background>,
     total_presses: u64,
     kps: u32,
+    dragging: Option<usize>,
 ) -> Painter {
     if width <= 0.0 || height <= 0.0 {
         return p;
@@ -468,11 +464,7 @@ pub fn paint_preview(
     let cw = config.window_width as f32;
     let ch = config.window_height as f32;
     if cw > 0.0 && ch > 0.0 {
-        let scale = (width / cw).min(height / ch).min(1.0 / ratio.max(0.01));
-        let dw = cw * scale;
-        let dh = ch * scale;
-        let ox = (width - dw) / 2.0;
-        let oy = (height - dh) / 2.0;
+        let (scale, ox, oy) = crate::layout::preview_transform(config, width, height, ratio);
         p = paint_scene(
             p,
             Scene {
@@ -487,6 +479,29 @@ pub fn paint_preview(
                 offset: (ox, oy),
             },
         );
+        if let Some(index) = dragging {
+            // At small preview scales show every nth line, still aligned to snap points.
+            if config.grid_step > 1 {
+                let spacing = config.grid_step as f32 * scale;
+                let step = spacing * (6.0 / spacing).ceil().max(1.0);
+                p = p.fill_color(hex_rgba(0x58a6ff65));
+                let mut x = ox;
+                while x < ox + cw * scale {
+                    p = p.fill_rect(x, oy, 0.7, ch * scale);
+                    x += step;
+                }
+                let mut y = oy;
+                while y < oy + ch * scale {
+                    p = p.fill_rect(ox, y, cw * scale, 0.7);
+                    y += step;
+                }
+            }
+            let s = squares[index];
+            p = p.stroke_color(hex_rgba(0x58a6ffff)).line_width(2.0).begin_path()
+                .rect(rect_bounds(ox + (s.x - s.outline) * scale,
+                    oy + (s.top() - s.outline) * scale, s.width() * scale, s.width() * scale))
+                .stroke();
+        }
     }
 
     // Preview border, accent at about 31% alpha.

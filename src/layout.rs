@@ -1,6 +1,42 @@
 //! Key/square geometry - port of `CreateItems.CreateKeys` and
 //! `CreateItems.CreateText`.
 
+use crate::config::Config;
+
+/// Shared by the painter and pointer hit tests, including letterboxing and DPI.
+pub fn preview_transform(cfg: &Config, width: f32, height: f32, ratio: f32) -> (f32, f32, f32) {
+    let w = cfg.window_width as f32;
+    let h = cfg.window_height as f32;
+    let scale = (width / w).min(height / h).min(1.0 / ratio.max(0.01));
+    (scale, (width - w * scale) / 2.0, (height - h * scale) / 2.0)
+}
+
+#[derive(Clone, Copy)]
+pub struct Drag {
+    pub index: usize,
+    pub start: Square,
+    pub scale: f32,
+}
+
+impl Drag {
+    pub fn begin(squares: &[Square], (scale, ox, oy): (f32, f32, f32), x: f32, y: f32) -> Option<Self> {
+        let x = (x - ox) / scale;
+        let y = (y - oy) / scale;
+        let index = squares.iter().rposition(|s| {
+            (s.x - s.outline..=s.x + s.size + s.outline).contains(&x)
+                && (s.top() - s.outline..=s.y + s.outline).contains(&y)
+        })?;
+        Some(Self { index, start: squares[index], scale })
+    }
+
+    pub fn moved(self, cfg: &Config, dx: f32, dy: f32) -> Square {
+        let mut square = self.start;
+        square.place(cfg, square.x - square.outline + dx / self.scale,
+            square.top() - square.outline + dy / self.scale, cfg.grid_step);
+        square
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Square {
     /// Left edge of the inner square (`RectangleShape.Position.X`).
@@ -12,6 +48,16 @@ pub struct Square {
 }
 
 impl Square {
+    pub fn place(&mut self, cfg: &Config, x: f32, y: f32, step: u32) {
+        let step = step as f32;
+        let width = self.width();
+        let snap = |v: f32, extent: u32| {
+            ((v / step).round() * step).clamp(0.0, (extent as f32 - width).max(0.0))
+        };
+        self.x = snap(x, cfg.window_width) + self.outline;
+        self.y = snap(y, cfg.window_height) + self.outline + self.size;
+    }
+
     /// Top edge of the inner square (`Position.Y - Origin.Y`).
     pub fn top(&self) -> f32 {
         self.y - self.size
